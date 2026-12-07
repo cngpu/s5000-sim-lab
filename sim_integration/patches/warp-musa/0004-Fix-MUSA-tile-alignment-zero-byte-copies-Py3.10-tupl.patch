@@ -1,0 +1,377 @@
+From a0fd47d6e68323af515a20eb0b6c2dadeb87895a Mon Sep 17 00:00:00 2001
+From: spyzss <144357765+spyzss@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 07:50:01 -0600
+Subject: [PATCH 4/5] Fix MUSA tile alignment, zero-byte copies, Py3.10 tuple
+ typing, and mcc fallback
+
+- Handle Python 3.10 GenericAlias tuple[...] before isinstance(..., type) in get_type_code.
+- Align dynamic shared memory to 16 bytes (float4) on MUSA and route aligned=True through tile_can_vectorize to avoid unsupported __trap() / _trap_handler link errors.
+- Short-circuit zero-byte memcpy/memset calls on MUSA where musaMemcpyAsync/musaMemsetAsync reject null pointers.
+- Add fork/execv mcc + clang-offload-bundler fallback when mtrtc fails internal FatBin linking.
+
+Signed-off-by: spyzss <144357765+spyzss@users.noreply.github.com>
+---
+ warp/_src/types.py  |   6 +-
+ warp/native/tile.h  |  13 ++-
+ warp/native/warp.cu | 219 +++++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 232 insertions(+), 6 deletions(-)
+
+diff --git a/warp/_src/types.py b/warp/_src/types.py
+index f839133..ec5475c 100644
+--- a/warp/_src/types.py
++++ b/warp/_src/types.py
+@@ -9199,6 +9199,9 @@ def get_type_code(arg_type) -> str:
+         raise TypeError(
+             "Union type annotations are only supported at Python scope and are invalid in Warp kernels/functions"
+         )
++    elif get_origin(arg_type) is tuple:
++        arg_types = get_args(arg_type)
++        return f"tpl{len(arg_types)}{''.join(get_type_code(x) for x in arg_types)}"
+     elif isinstance(arg_type, type):
+         if is_native_type(arg_type):
+             return f"nt{arg_type._wp_native_type_.type_code}"
+@@ -9246,9 +9249,6 @@ def get_type_code(arg_type) -> str:
+             indexedfabricarray: "ifa",
+         }[concrete_array_type(arg_type)]
+         return f"{prefix}{ndim_code}{dtype_code}"
+-    elif get_origin(arg_type) is tuple:
+-        arg_types = get_args(arg_type)
+-        return f"tpl{len(arg_types)}{''.join(get_type_code(x) for x in arg_types)}"
+     elif isinstance(arg_type, tuple_t):
+         return f"tplt{len(arg_type.types)}{''.join(get_type_code(x) for x in arg_type.types)}"
+     elif isinstance(arg_type, warp._src.codegen.Struct):
+diff --git a/warp/native/tile.h b/warp/native/tile.h
+index 9da20c9..a2b334d 100644
+--- a/warp/native/tile.h
++++ b/warp/native/tile.h
+@@ -588,7 +588,7 @@ template <typename T, typename Shape> struct tile_vectorized_check_t {
+             reinterpret_cast<uint64_t>(global128) % sizeof(float4) == 0
+             && "aligned=True but global address not 16-byte aligned"
+         );
+-#if defined(__CUDA_ARCH__)
++#if defined(__CUDA_ARCH__) && !WP_ENABLE_MUSA
+         if (reinterpret_cast<uint64_t>(global128) % sizeof(float4) != 0)
+             __trap();
+ #endif
+@@ -1278,6 +1278,9 @@ private:
+ #if defined(__CUDA_ARCH__)
+ #if defined(WP_TILE_EXTERNAL_SHARED_STORAGE)
+         return get_external_smem_base() + WP_TILE_BLOCK_DIM * sizeof(unsigned int);
++#elif WP_ENABLE_MUSA
++        extern __shared__ float4 dynamic_smem_base[];
++        return reinterpret_cast<char*>(dynamic_smem_base);
+ #else
+         extern __shared__ char dynamic_smem_base[];
+         return dynamic_smem_base;
+@@ -2040,10 +2043,14 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
+                 bool do_vectorized = false;
+ 
+                 if constexpr (Global::is_aligned) {
++#if WP_ENABLE_MUSA
++                    do_vectorized = Check::tile_can_vectorize(dest, base_bytes);
++#else
+                     tile_coord_t<Layout::Shape::N> zero_coord {};
+                     base_bytes = dest.byte_offset_from_coord(zero_coord);
+                     Check::validate_aligned_runtime(dest, base_bytes);
+                     do_vectorized = true;
++#endif
+                 } else {
+                     do_vectorized = Check::tile_can_vectorize(dest, base_bytes);
+                 }
+@@ -2236,10 +2243,14 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
+                 bool do_vectorized = false;
+ 
+                 if constexpr (Global::is_aligned) {
++#if WP_ENABLE_MUSA
++                    do_vectorized = Check::tile_can_vectorize(src, base_bytes);
++#else
+                     tile_coord_t<Layout::Shape::N> zero_coord {};
+                     base_bytes = src.byte_offset_from_coord(zero_coord);
+                     Check::validate_aligned_runtime(src, base_bytes);
+                     do_vectorized = true;
++#endif
+                 } else {
+                     do_vectorized = Check::tile_can_vectorize(src, base_bytes);
+                 }
+diff --git a/warp/native/warp.cu b/warp/native/warp.cu
+index 9c934c6..30a1d73 100644
+--- a/warp/native/warp.cu
++++ b/warp/native/warp.cu
+@@ -17,6 +17,11 @@
+ #if !WP_ENABLE_MUSA
+ #include <nvPTXCompiler.h>
+ #include <nvrtc.h>
++#else
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/wait.h>
++#include <unistd.h>
+ #endif
+ #if WP_ENABLE_MATHDX
+ #include <libcublasdx.h>
+@@ -1179,6 +1184,10 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
+ 
+ bool wp_memcpy_h2d(void* context, void* dest, void* src, size_t n, void* stream)
+ {
++#if WP_ENABLE_MUSA
++    if (n == 0)
++        return true;
++#endif
+     ContextGuard guard(context);
+ 
+     CUstream cuda_stream;
+@@ -1198,6 +1207,10 @@ bool wp_memcpy_h2d(void* context, void* dest, void* src, size_t n, void* stream)
+ 
+ bool wp_memcpy_d2h(void* context, void* dest, void* src, size_t n, void* stream)
+ {
++#if WP_ENABLE_MUSA
++    if (n == 0)
++        return true;
++#endif
+     ContextGuard guard(context);
+ 
+     CUstream cuda_stream;
+@@ -1226,6 +1239,10 @@ static __global__ void graph_copy_d2d(uint8_t* dst, const uint8_t* src, size_t s
+ 
+ bool wp_memcpy_d2d(void* context, void* dest, void* src, size_t n, void* stream)
+ {
++#if WP_ENABLE_MUSA
++    if (n == 0)
++        return true;
++#endif
+     ContextGuard guard(context);
+ 
+     CUstream cuda_stream;
+@@ -1272,6 +1289,10 @@ bool wp_memcpy_d2d(void* context, void* dest, void* src, size_t n, void* stream)
+ 
+ bool wp_memcpy_p2p(void* dst_context, void* dst, void* src_context, void* src, size_t n, void* stream)
+ {
++#if WP_ENABLE_MUSA
++    if (n == 0)
++        return true;
++#endif
+     // ContextGuard guard(context);
+ 
+     CUstream cuda_stream;
+@@ -1417,6 +1438,10 @@ __global__ void memset_kernel(int* dest, int value, size_t n)
+ 
+ bool wp_memset_device(void* context, void* dest, int value, size_t n, void* stream)
+ {
++#if WP_ENABLE_MUSA
++    if (n == 0)
++        return true;
++#endif
+     ContextGuard guard(context);
+ 
+     cudaStream_t cuda_stream;
+@@ -5035,6 +5060,183 @@ static nvJitLinkResult link_ltoirs(
+ #endif
+ 
+ #if WP_ENABLE_MUSA
++static bool run_musa_tool(const std::vector<std::string>& argv, std::string& output_log)
++{
++    int pipefd[2];
++    if (pipe(pipefd) != 0) {
++        output_log = "pipe() failed";
++        return false;
++    }
++
++    pid_t pid = fork();
++    if (pid < 0) {
++        close(pipefd[0]);
++        close(pipefd[1]);
++        output_log = "fork() failed";
++        return false;
++    }
++
++    if (pid == 0) {
++        close(pipefd[0]);
++        dup2(pipefd[1], STDOUT_FILENO);
++        dup2(pipefd[1], STDERR_FILENO);
++        close(pipefd[1]);
++
++        std::vector<char*> c_argv;
++        c_argv.reserve(argv.size() + 1);
++        for (const auto& s : argv)
++            c_argv.push_back(const_cast<char*>(s.c_str()));
++        c_argv.push_back(nullptr);
++
++        execv(c_argv[0], c_argv.data());
++        _exit(127);
++    }
++
++    close(pipefd[1]);
++    output_log.clear();
++    char buf[1024];
++    ssize_t nread;
++    while ((nread = read(pipefd[0], buf, sizeof(buf))) > 0 || (nread < 0 && errno == EINTR)) {
++        if (nread > 0)
++            output_log.append(buf, static_cast<size_t>(nread));
++    }
++    close(pipefd[0]);
++
++    int status = 0;
++    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
++    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
++}
++
++static bool compile_musa_module_with_mcc(
++    const char* source,
++    int arch,
++    const char* include_dir,
++    int num_extra_includes,
++    const char** extra_includes,
++    bool debug,
++    int optimization_level,
++    bool verbose,
++    bool verify_fp,
++    bool fast_math,
++    bool fuse_fp,
++    bool lineinfo,
++    std::vector<char>& output,
++    std::string& diagnostic
++)
++{
++    const char* musa_home = getenv("MUSA_HOME");
++    std::string bin_dir = (musa_home && *musa_home) ? (std::string(musa_home) + "/bin") : "/usr/local/musa/bin";
++    std::string mcc_path = bin_dir + "/mcc";
++    std::string bundler_path = bin_dir + "/clang-offload-bundler";
++    if (access(mcc_path.c_str(), X_OK) != 0 || access(bundler_path.c_str(), X_OK) != 0)
++        return false;
++
++    char tmpl[] = "/tmp/warp_musa_mcc_XXXXXX";
++    char* tmp_dir = mkdtemp(tmpl);
++    if (!tmp_dir)
++        return false;
++
++    std::string dir(tmp_dir);
++    std::string src_path = dir + "/input.cu";
++    std::string bundle_path = dir + "/out.bundle";
++    std::string elf_path = dir + "/out.elf";
++    auto cleanup = [&]() {
++        unlink(src_path.c_str());
++        unlink(bundle_path.c_str());
++        unlink(elf_path.c_str());
++        rmdir(dir.c_str());
++    };
++
++    {
++        std::ofstream ofs(src_path, std::ios::binary);
++        if (!ofs) {
++            cleanup();
++            return false;
++        }
++        ofs.write(source, static_cast<std::streamsize>(strlen(source)));
++        if (!ofs) {
++            cleanup();
++            return false;
++        }
++    }
++
++    std::string arch_str = "mp_" + std::to_string(arch);
++    std::vector<std::string> mcc_argv = {
++        mcc_path,
++        "-x",
++        "musa",
++        "--offload-arch=" + arch_str,
++        "--musa-device-only",
++        "-std=c++17",
++        "-DWP_ENABLE_MUSA=1",
++        "-DWP_ENABLE_MATHDX=0",
++        std::string("-I") + include_dir,
++        "-O" + std::to_string(optimization_level),
++        debug ? "-D_DEBUG" : "-DNDEBUG",
++        fuse_fp ? "-ffp-contract=fast" : "-ffp-contract=off",
++    };
++    if (debug || lineinfo)
++        mcc_argv.emplace_back("-gline-tables-only");
++    if (verify_fp)
++        mcc_argv.emplace_back("-DWP_VERIFY_FP");
++    if (fast_math)
++        mcc_argv.emplace_back("-ffast-math");
++    for (int i = 0; i < num_extra_includes; ++i)
++        mcc_argv.emplace_back(std::string("-I") + extra_includes[i]);
++    mcc_argv.emplace_back("-o");
++    mcc_argv.emplace_back(bundle_path);
++    mcc_argv.emplace_back(src_path);
++
++    std::string tool_log;
++    if (!run_musa_tool(mcc_argv, tool_log)) {
++        diagnostic += "\nmcc fallback failed:\n" + tool_log;
++        cleanup();
++        return false;
++    }
++    if (verbose && !tool_log.empty())
++        fprintf(stderr, "%s", tool_log.c_str());
++
++    std::vector<std::string> unbundle_argv = {
++        bundler_path,
++        "-unbundle",
++        "-type=o",
++        "-targets=musa-mtgpu-mt-musa--" + arch_str,
++        "-inputs=" + bundle_path,
++        "-outputs=" + elf_path,
++    };
++    if (!run_musa_tool(unbundle_argv, tool_log)) {
++        diagnostic += "\nclang-offload-bundler fallback failed:\n" + tool_log;
++        cleanup();
++        return false;
++    }
++
++    std::ifstream ifs(elf_path, std::ios::binary | std::ios::ate);
++    if (!ifs) {
++        cleanup();
++        return false;
++    }
++    std::streamsize elf_size = ifs.tellg();
++    if (elf_size < 4) {
++        cleanup();
++        return false;
++    }
++    ifs.seekg(0, std::ios::beg);
++    std::vector<char> elf_bytes(static_cast<size_t>(elf_size));
++    if (!ifs.read(elf_bytes.data(), elf_size)) {
++        cleanup();
++        return false;
++    }
++    cleanup();
++
++    if (elf_bytes[0] != 0x7f || elf_bytes[1] != 'E' || elf_bytes[2] != 'L' || elf_bytes[3] != 'F') {
++        diagnostic += "\nmcc fallback did not produce a valid ELF image";
++        return false;
++    }
++
++    output.swap(elf_bytes);
++    return true;
++}
++
+ static bool compile_musa_module(
+     const char* source,
+     const char* name,
+@@ -5107,8 +5309,21 @@ static bool compile_musa_module(
+     }
+ 
+     mtrtcDestroyProgram(&program);
+-    if (result != MTRTC_SUCCESS && diagnostic.empty())
+-        diagnostic = mtrtcGetErrorString(result);
++    if (result != MTRTC_SUCCESS) {
++        // MUSA 5.2 mtrtc can fail its internal relocatable FatBin link step on large
++        // kernels with GOT/relocation tables (e.g. blocked Cholesky). Fall back to
++        // mcc + clang-offload-bundler, which emits the same mp_XX ELF shared object.
++        if (diagnostic.find("Failed to link mtrtc FatBin") != std::string::npos) {
++            if (compile_musa_module_with_mcc(
++                    source, arch, include_dir, num_extra_includes, extra_includes, debug, optimization_level, verbose,
++                    verify_fp, fast_math, fuse_fp, lineinfo, output, diagnostic
++                )) {
++                return true;
++            }
++        }
++        if (diagnostic.empty())
++            diagnostic = mtrtcGetErrorString(result);
++    }
+     return result == MTRTC_SUCCESS;
+ }
+ #else
+-- 
+2.43.0
+

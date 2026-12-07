@@ -1,0 +1,275 @@
+--- a/src/mjlab/__init__.py
++++ b/src/mjlab/__init__.py
+@@ -1,5 +1,11 @@
+ import os
+ import sys
++
++_USE_MUSA = os.environ.get("MJLAB_USE_MUSA") == "1"
++if _USE_MUSA:
++  import torchada  # noqa: F401
++
++  os.environ.setdefault("MUJOCO_GL", "disable")
+ 
+ # Default to EGL for GPU-accelerated offscreen rendering on Linux. Must be set
+ # before any mujoco import: mujoco's gl_context module captures MUJOCO_GL once
+--- a/src/mjlab/sim/sim.py
++++ b/src/mjlab/sim/sim.py
+@@ -11,6 +11,7 @@
+ import torch
+ import warp as wp
+ 
++from mjlab import _USE_MUSA
+ from mjlab.entity.variants import VARIANT_DEPENDENT_FIELDS, build_variant_model
+ from mjlab.managers.event_manager import RecomputeLevel
+ from mjlab.sim.randomization import expand_model_fields
+@@ -339,7 +340,9 @@
+     self._data_bridge = WarpBridge(self._wp_data)
+     self._sensor_context: SensorContext | None = None
+ 
+-    self.use_cuda_graph = self._should_use_cuda_graph()
++    if _USE_MUSA:
++      self._wp_model.opt.graph_conditional = False
++    self.use_cuda_graph = not _USE_MUSA and self._should_use_cuda_graph()
+     self.create_graph()
+ 
+     self.nan_guard = NanGuard(self.cfg.nan_guard, self.num_envs, self._mj_model)
+--- a/src/mjlab/sim/sim_data.py
++++ b/src/mjlab/sim/sim_data.py
+@@ -9,7 +9,16 @@
+ import torch
+ import warp as wp
+ 
++from mjlab import _USE_MUSA
++
+ T = TypeVar("T")
++
++
++def _musa_torch_stream(device: wp.Device) -> torch.cuda.Stream:
++  handle = wp.get_stream(device).cuda_stream
++  if not handle:
++    return torch.cuda.default_stream(device.alias)
++  return torch.cuda.ExternalStream(handle, device=device.alias)
+ 
+ 
+ class TorchArray:
+@@ -43,6 +52,9 @@
+     """Setup appropriate stream for the device."""
+     if not self._is_cuda:
+       return None
++
++    if _USE_MUSA:
++      return _musa_torch_stream(self._wp_array.device)  # type: ignore[arg-type]
+ 
+     try:
+       warp_stream = wp.get_stream(self._wp_array.device)
+--- a/src/mjlab/utils/gpu.py
++++ b/src/mjlab/utils/gpu.py
+@@ -2,6 +2,8 @@
+ 
+ import os
+ from typing import Literal
++
++from mjlab import _USE_MUSA
+ 
+ GpuId = int | str
+ 
+@@ -48,8 +50,9 @@
+   if gpu_ids is None:
+     return None, 0
+ 
+-  # Get existing CUDA_VISIBLE_DEVICES or default to all GPUs.
+-  existing_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", None)
++  # Get existing MUSA/CUDA visible devices or default to all GPUs.
++  visible_env = "MUSA_VISIBLE_DEVICES" if _USE_MUSA else "CUDA_VISIBLE_DEVICES"
++  existing_visible_devices = os.environ.get(visible_env, None)
+ 
+   if existing_visible_devices is not None:
+     # Parse existing CUDA_VISIBLE_DEVICES.
+--- a/src/mjlab/scripts/train.py
++++ b/src/mjlab/scripts/train.py
+@@ -10,6 +10,7 @@
+ 
+ import tyro
+ 
++from mjlab import _USE_MUSA
+ from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
+ from mjlab.rl import MjlabOnPolicyRunner, RslRlBaseRunnerCfg, RslRlVecEnvWrapper
+ from mjlab.scripts._cli import maybe_print_top_level_help
+@@ -46,9 +47,15 @@
+     return TrainConfig(env=env_cfg, agent=agent_cfg)
+ 
+ 
+-def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
++def run_train(
++  task_id: str, cfg: TrainConfig, log_dir: Path, musa_device: str | None = None
++) -> None:
+   cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+-  if cuda_visible == "":
++  if musa_device is not None:
++    device = musa_device
++    rank = int(os.environ.get("RANK", "0"))
++    seed = cfg.agent.seed + rank
++  elif cuda_visible == "":
+     device = "cpu"
+     seed = cfg.agent.seed
+     rank = 0
+@@ -61,7 +68,8 @@
+     # Set seed to have diversity in different processes.
+     seed = cfg.agent.seed + rank
+ 
+-  configure_torch_backends()
++  if musa_device is None:
++    configure_torch_backends()
+ 
+   cfg.agent.seed = seed
+   cfg.env.seed = seed
+@@ -172,11 +180,44 @@
+     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+     runner.load(str(resume_path))
+ 
+-  runner.learn(
+-    num_learning_iterations=cfg.agent.max_iterations, init_at_random_ep_len=True
+-  )
+-
+-  env.close()
++  try:
++    runner.learn(
++      num_learning_iterations=cfg.agent.max_iterations, init_at_random_ep_len=True
++    )
++  finally:
++    env.close()
++    if musa_device is not None:
++      import torch.distributed as dist
++
++      if dist.is_initialized():
++        dist.destroy_process_group()
++
++
++def _run_musa_train(
++  task_id: str,
++  cfg: TrainConfig,
++  log_dir: Path,
++  local_device_idx: int | None = None,
++) -> None:
++  import torch
++  import warp as wp
++
++  from mjlab.sim.sim_data import _musa_torch_stream
++
++  if local_device_idx is None:
++    local_device_idx = int(os.environ.get("LOCAL_RANK", "0"))
++
++  devices = [device for device in wp.get_devices() if not device.is_cpu]
++  if local_device_idx < 0 or local_device_idx >= len(devices):
++    raise RuntimeError(
++      f"MUSA local device index {local_device_idx} out of range for "
++      f"{len(devices)} visible Warp GPU(s)"
++    )
++
++  torch.cuda.set_device(local_device_idx)
++  device = wp.get_device(f"cuda:{local_device_idx}")
++  with wp.ScopedDevice(device), torch.cuda.stream(_musa_torch_stream(device)):
++    run_train(task_id, cfg, log_dir, musa_device=device.alias)
+ 
+ 
+ def launch_training(task_id: str, args: TrainConfig | None = None):
+@@ -188,6 +229,99 @@
+   if args.agent.run_name:
+     log_dir_name += f"_{args.agent.run_name}"
+   log_dir = log_root_path / log_dir_name
++
++  if _USE_MUSA:
++    if args.video:
++      raise ValueError("MUSA headless training requires video=False")
++
++    if os.environ.get("MJLAB_LOG_DIR"):
++      log_dir = Path(os.environ["MJLAB_LOG_DIR"])
++
++    world_size = int(os.environ.get("WORLD_SIZE", "1"))
++    if world_size > 1:
++      # Launched externally (e.g. launch_s5000_dist.sh, torchrun, or parent spawner).
++      _run_musa_train(task_id, args, log_dir)
++      return
++
++    selected_gpus, num_gpus = select_gpus(args.gpu_ids)
++    if selected_gpus is None or num_gpus == 0:
++      os.environ["CUDA_VISIBLE_DEVICES"] = ""
++      run_train(task_id, args, log_dir)
++      return
++
++    if num_gpus == 1:
++      local_idx = 0 if args.gpu_ids == "all" else args.gpu_ids[0]
++      _run_musa_train(task_id, args, log_dir, local_device_idx=local_idx)
++      return
++
++    # Multi-GPU via clean per-rank isolated subprocess spawner (avoids torchrunx
++    # log-streaming deadlock with torch_musa and cross-GPU context leaks).
++    import socket
++    import subprocess
++    import time
++
++    master_addr = os.environ.get("MASTER_ADDR", "127.0.0.1")
++    master_port = os.environ.get("MASTER_PORT", "")
++    if not master_port:
++      with socket.socket() as sock:
++        sock.bind(("127.0.0.1", 0))
++        master_port = str(sock.getsockname()[1])
++
++    print(
++      f"[INFO] Launching MUSA MCCL training with {num_gpus} GPUs ({selected_gpus})",
++      flush=True,
++    )
++    procs: list[subprocess.Popen] = []
++
++    def _terminate_and_reap() -> None:
++      for p in procs:
++        if p.poll() is None:
++          p.terminate()
++      deadline = time.monotonic() + 5.0
++      for p in procs:
++        if p.poll() is None:
++          remaining = max(0.0, deadline - time.monotonic())
++          try:
++            p.wait(timeout=remaining)
++          except subprocess.TimeoutExpired:
++            p.kill()
++            p.wait()
++
++    try:
++      for rank, phys_gpu in enumerate(selected_gpus):
++        env = os.environ.copy()
++        env["MUSA_VISIBLE_DEVICES"] = str(phys_gpu)
++        env["MASTER_ADDR"] = master_addr
++        env["MASTER_PORT"] = master_port
++        env["WORLD_SIZE"] = str(num_gpus)
++        env["RANK"] = str(rank)
++        env["LOCAL_RANK"] = "0"
++        env["MJLAB_LOG_DIR"] = str(log_dir)
++        procs.append(
++          subprocess.Popen(
++            [sys.executable, "-m", "mjlab.scripts.train", *sys.argv[1:]],
++            env=env,
++          )
++        )
++      rc = 0
++      while True:
++        alive = False
++        for proc in procs:
++          code = proc.poll()
++          if code is None:
++            alive = True
++          elif code != 0:
++            rc = code
++            _terminate_and_reap()
++            break
++        if rc != 0 or not alive:
++          break
++        time.sleep(0.05)
++      if rc != 0:
++        raise RuntimeError(f"MUSA multi-GPU training failed with exit code {rc}")
++    finally:
++      _terminate_and_reap()
++    return
+ 
+   # Select GPUs based on CUDA_VISIBLE_DEVICES and user specification.
+   selected_gpus, num_gpus = select_gpus(args.gpu_ids)

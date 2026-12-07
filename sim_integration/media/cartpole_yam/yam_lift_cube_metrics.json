@@ -1,0 +1,95 @@
+{
+  "task": "Mjlab-Lift-Cube-Yam",
+  "prefix": "yam_lift_cube",
+  "hardware": "Moore Threads MTT S5000 (80 GiB, Zero-EGL MusaBatchCamera)",
+  "seed": 42,
+  "num_envs": 512,
+  "solver_iterations": 10,
+  "nconmax": 64,
+  "clip_actions": 1.0,
+  "rollout_steps_per_env": 24,
+  "iterations": 220,
+  "total_env_steps": 2703360,
+  "train_elapsed_s": 778.73,
+  "train_fps_steps_per_s": 3471.5,
+  "eval_steps": 200,
+  "eval_before": {
+    "eval_mean_step_reward": 0.01019858568906784,
+    "eval_max_cube_z_m": 0.0474,
+    "eval_mean_cube_z_m": 0.02,
+    "eval_peak_lifted_frac_gt6cm": 0.0
+  },
+  "eval_after": {
+    "eval_mean_step_reward": 0.020488061010837555,
+    "eval_max_cube_z_m": 0.0474,
+    "eval_mean_cube_z_m": 0.02,
+    "eval_peak_lifted_frac_gt6cm": 0.0
+  },
+  "eval_reward_before": 0.010199,
+  "eval_reward_after": 0.020488,
+  "eval_reward_gain": 0.010289,
+  "train_reward_milestones": [
+    {
+      "iter": 1,
+      "mean_step_reward": -0.00488
+    },
+    {
+      "iter": 20,
+      "mean_step_reward": 0.00491
+    },
+    {
+      "iter": 40,
+      "mean_step_reward": 0.00992
+    },
+    {
+      "iter": 60,
+      "mean_step_reward": 0.01262
+    },
+    {
+      "iter": 80,
+      "mean_step_reward": 0.01541
+    },
+    {
+      "iter": 100,
+      "mean_step_reward": 0.01765
+    },
+    {
+      "iter": 120,
+      "mean_step_reward": 0.01828
+    },
+    {
+      "iter": 140,
+      "mean_step_reward": 0.01945
+    },
+    {
+      "iter": 160,
+      "mean_step_reward": 0.01986
+    },
+    {
+      "iter": 180,
+      "mean_step_reward": 0.0201
+    },
+    {
+      "iter": 200,
+      "mean_step_reward": 0.01987
+    },
+    {
+      "iter": 220,
+      "mean_step_reward": 0.02043
+    }
+  ],
+  "rollout_video": {
+    "world_idx": 4,
+    "num_frames": 200,
+    "frame_stride": 2,
+    "fps": 25.0,
+    "duration_s": 8.0,
+    "resolution": "960x360",
+    "panel4_resolution": "640x480",
+    "hero_frame_idx": 84,
+    "rollout_mean_reward_before": 0.011989,
+    "rollout_mean_reward_after": 0.025067,
+    "cube_max_z_before_m": 0.0466,
+    "cube_max_z_after_m": 0.0466
+  }
+}

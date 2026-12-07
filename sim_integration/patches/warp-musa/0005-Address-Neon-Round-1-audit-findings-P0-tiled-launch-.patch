@@ -1,0 +1,191 @@
+From f3f1329f0f90d12447d81a6aacc2720a1e34b67a Mon Sep 17 00:00:00 2001
+From: spyzss <144357765+spyzss@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 09:06:13 -0600
+Subject: [PATCH 5/5] Address Neon Round-1 audit findings (P0 tiled launch, P1
+ fork/mesh, P2 arch/tmpdir)
+
+- P0: Reject non-divisible tiled kernel launches uniformly in _musa_launch_block_dim (including record_cmd=True) to prevent silent partial-tile data loss when dim < block_dim.
+- P1-1: Make run_musa_tool fork()-safe in multithreaded processes by building execv argv before fork(), using pipe2(..., O_CLOEXEC), and guarding stdout/stderr fd closes.
+- P1-3: Guard num_tris == 0 in wp_mesh_create_device and compute_average_mesh_edge_length to prevent null[-1] illegal memory access on empty wp.Mesh.
+- P2: Respect TMPDIR in mcc fallback and WP_MUSA_ARCH in build_dll.py.
+
+Signed-off-by: spyzss <144357765+spyzss@users.noreply.github.com>
+---
+ warp/_src/build_dll.py |  3 ++-
+ warp/_src/context.py   | 12 ++++++------
+ warp/native/mesh.cu    | 34 ++++++++++++++++++++--------------
+ warp/native/warp.cu    | 42 ++++++++++++++++++++++++++++--------------
+ 4 files changed, 56 insertions(+), 35 deletions(-)
+
+diff --git a/warp/_src/build_dll.py b/warp/_src/build_dll.py
+index 7dbd6b4..1930b27 100644
+--- a/warp/_src/build_dll.py
++++ b/warp/_src/build_dll.py
+@@ -896,8 +896,9 @@ def build_dll_for_arch(
+ 
+                     if musa:
+                         mcc = quote(os.path.join(cuda_home, "bin", "mcc"))
++                        musa_arch = os.environ.get("WP_MUSA_ARCH", "mp_31")
+                         cuda_cmd = (
+-                            f'{mcc} -x musa --offload-arch=mp_31 {cpp_flags} -Wno-error -c "{cu_path}" -o "{cu_out}"'
++                            f'{mcc} -x musa --offload-arch={musa_arch} {cpp_flags} -Wno-error -c "{cu_path}" -o "{cu_out}"'
+                         )
+                         cuda_cmds.append(cuda_cmd)
+                         ld_inputs.append(quote(cu_out))
+diff --git a/warp/_src/context.py b/warp/_src/context.py
+index 516b64b..b283776 100644
+--- a/warp/_src/context.py
++++ b/warp/_src/context.py
+@@ -11566,11 +11566,11 @@ def _musa_launch_block_dim(kernel: Kernel, device: Device, hooks: KernelHooks, d
+             )
+ 
+     if dim % block_dim and hooks.musa_uses_tiles:
+-        # MUSA block barriers wait even for threads that returned at the kernel bounds check.
+-        # Use only the active threads when the entire launch fits in one block.
+-        if dim < block_dim:
+-            return dim
+-        raise RuntimeError(f"MUSA tiled kernel '{kernel.key}' requires a full final block for a multi-block launch.")
++        # MUSA block barriers wait even for threads that returned at the kernel bounds check,
++        # and tiled kernels bake WP_TILE_BLOCK_DIM as a compile-time constant equal to block_dim.
++        raise RuntimeError(
++            f"MUSA tiled kernel '{kernel.key}' requires dim ({dim}) to be a multiple of block_dim ({block_dim})."
++        )
+     return block_dim
+ 
+ 
+@@ -12454,7 +12454,7 @@ def launch(
+ 
+         else:
+             launch_block_dim = block_dim
+-            if runtime.is_musa_enabled and not record_cmd:
++            if runtime.is_musa_enabled:
+                 launch_block_dim = _musa_launch_block_dim(kernel, device, hooks, bounds.size, block_dim)
+             kernel_args = [ctypes.c_void_p(ctypes.addressof(x)) for x in params]
+             kernel_params = (ctypes.c_void_p * len(kernel_args))(*kernel_args)
+diff --git a/warp/native/mesh.cu b/warp/native/mesh.cu
+index ac9d8fa..ba55604 100644
+--- a/warp/native/mesh.cu
++++ b/warp/native/mesh.cu
+@@ -56,6 +56,10 @@ __global__ void compute_mesh_edge_lengths(int n, const vec3* points, const int*
+ 
+ __global__ void compute_average_mesh_edge_length(int n, float* sum_edge_lengths, Mesh* m)
+ {
++    if (n <= 0) {
++        m->average_edge_length = 0.0f;
++        return;
++    }
+     m->average_edge_length = sum_edge_lengths[n - 1] / (3 * n);
+ }
+ 
+@@ -296,21 +300,23 @@ uint64_t wp_mesh_create_device(
+     // for use in mesh_query_point_sign_normal()
+     // since it relies on an epsilon for welding
+     // reuse bounds memory temporarily for computing edge lengths
+-    float* length_tmp_ptr = (float*)mesh.lowers;
+-    wp_launch_device(
+-        WP_CURRENT_CONTEXT, wp::compute_mesh_edge_lengths, mesh.num_tris,
+-        (mesh.num_tris, mesh.points, mesh.indices, length_tmp_ptr)
+-    );
+-    scan_device(length_tmp_ptr, length_tmp_ptr, mesh.num_tris, true);
+-    wp_launch_device(
+-        WP_CURRENT_CONTEXT, wp::compute_average_mesh_edge_length, 1, (mesh.num_tris, length_tmp_ptr, mesh_device)
+-    );
++    if (mesh.num_tris > 0) {
++        float* length_tmp_ptr = (float*)mesh.lowers;
++        wp_launch_device(
++            WP_CURRENT_CONTEXT, wp::compute_mesh_edge_lengths, mesh.num_tris,
++            (mesh.num_tris, mesh.points, mesh.indices, length_tmp_ptr)
++        );
++        scan_device(length_tmp_ptr, length_tmp_ptr, mesh.num_tris, true);
++        wp_launch_device(
++            WP_CURRENT_CONTEXT, wp::compute_average_mesh_edge_length, 1, (mesh.num_tris, length_tmp_ptr, mesh_device)
++        );
+ 
+-    // compute triangle bound and construct BVH
+-    wp_launch_device(
+-        WP_CURRENT_CONTEXT, wp::compute_triangle_bounds, mesh.num_tris,
+-        (mesh.num_tris, mesh.points, mesh.indices, mesh.lowers, mesh.uppers)
+-    );
++        // compute triangle bound and construct BVH
++        wp_launch_device(
++            WP_CURRENT_CONTEXT, wp::compute_triangle_bounds, mesh.num_tris,
++            (mesh.num_tris, mesh.points, mesh.indices, mesh.lowers, mesh.uppers)
++        );
++    }
+ #ifndef WP_DISABLE_CUBQL
+     if (use_cubql) {
+         wp::cubql_bvh_create_device(mesh.context, mesh.lowers, mesh.uppers, num_tris, bvh_leaf_size, mesh.bvh);
+diff --git a/warp/native/warp.cu b/warp/native/warp.cu
+index 30a1d73..af5635f 100644
+--- a/warp/native/warp.cu
++++ b/warp/native/warp.cu
+@@ -5062,12 +5062,24 @@ static nvJitLinkResult link_ltoirs(
+ #if WP_ENABLE_MUSA
+ static bool run_musa_tool(const std::vector<std::string>& argv, std::string& output_log)
+ {
++    if (argv.empty()) {
++        output_log = "empty argv";
++        return false;
++    }
++
+     int pipefd[2];
+-    if (pipe(pipefd) != 0) {
+-        output_log = "pipe() failed";
++    if (pipe2(pipefd, O_CLOEXEC) != 0) {
++        output_log = "pipe2() failed";
+         return false;
+     }
+ 
++    // Build execv argument array before fork() so the child performs no heap allocations.
++    std::vector<char*> c_argv;
++    c_argv.reserve(argv.size() + 1);
++    for (const auto& s : argv)
++        c_argv.push_back(const_cast<char*>(s.c_str()));
++    c_argv.push_back(nullptr);
++
+     pid_t pid = fork();
+     if (pid < 0) {
+         close(pipefd[0]);
+@@ -5077,16 +5089,14 @@ static bool run_musa_tool(const std::vector<std::string>& argv, std::string& out
+     }
+ 
+     if (pid == 0) {
+-        close(pipefd[0]);
+-        dup2(pipefd[1], STDOUT_FILENO);
+-        dup2(pipefd[1], STDERR_FILENO);
+-        close(pipefd[1]);
+-
+-        std::vector<char*> c_argv;
+-        c_argv.reserve(argv.size() + 1);
+-        for (const auto& s : argv)
+-            c_argv.push_back(const_cast<char*>(s.c_str()));
+-        c_argv.push_back(nullptr);
++        if (pipefd[0] != STDOUT_FILENO && pipefd[0] != STDERR_FILENO)
++            close(pipefd[0]);
++        if (pipefd[1] != STDOUT_FILENO)
++            dup2(pipefd[1], STDOUT_FILENO);
++        if (pipefd[1] != STDERR_FILENO)
++            dup2(pipefd[1], STDERR_FILENO);
++        if (pipefd[1] != STDOUT_FILENO && pipefd[1] != STDERR_FILENO)
++            close(pipefd[1]);
+ 
+         execv(c_argv[0], c_argv.data());
+         _exit(127);
+@@ -5131,8 +5141,12 @@ static bool compile_musa_module_with_mcc(
+     if (access(mcc_path.c_str(), X_OK) != 0 || access(bundler_path.c_str(), X_OK) != 0)
+         return false;
+ 
+-    char tmpl[] = "/tmp/warp_musa_mcc_XXXXXX";
+-    char* tmp_dir = mkdtemp(tmpl);
++    const char* tmp_root = getenv("TMPDIR");
++    std::string tmpl_str = (tmp_root && *tmp_root) ? (std::string(tmp_root) + "/warp_musa_mcc_XXXXXX")
++                                                   : std::string("/tmp/warp_musa_mcc_XXXXXX");
++    std::vector<char> tmpl(tmpl_str.begin(), tmpl_str.end());
++    tmpl.push_back('\0');
++    char* tmp_dir = mkdtemp(tmpl.data());
+     if (!tmp_dir)
+         return false;
+ 
+-- 
+2.43.0
+

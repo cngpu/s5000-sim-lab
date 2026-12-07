@@ -1,0 +1,15 @@
+# Upstream source checkouts (reproducible from sim_integration/patches/)
+/warp/
+/mujoco_warp/
+/mjlab/
+sim_integration/.upstream/
+
+# Local virtualenvs & caches
+.venv*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+.DS_Store
+*.log

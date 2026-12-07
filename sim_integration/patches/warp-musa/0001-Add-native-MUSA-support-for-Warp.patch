@@ -1,0 +1,2525 @@
+From 25f1c991d9e533899f468c89e105923c0a397628 Mon Sep 17 00:00:00 2001
+From: spyzss <144357765+spyzss@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 06:15:39 -0600
+Subject: [PATCH 1/5] Add native MUSA support for Warp
+
+Run Warp kernels on Moore Threads S5000 with the device aliases used by existing simulation applications. Keep Torch tensors and streams shareable on the native runtime and cache MTRTC FatBins by architecture.
+
+Signed-off-by: spyzss <144357765+spyzss@users.noreply.github.com>
+---
+ build_lib.py                     |  16 +-
+ changelog/+musa-backend.added.md |   6 +
+ pyproject.toml                   |   1 +
+ warp/_src/build_dll.py           |  25 ++-
+ warp/_src/codegen.py             |  11 +-
+ warp/_src/context.py             |  93 +++++++-
+ warp/_src/dlpack.py              |   7 +-
+ warp/_src/thirdparty/dlpack.py   |   2 +
+ warp/_src/torch.py               |  87 +++++---
+ warp/_src/types.py               |  19 +-
+ warp/native/api.h                |   4 +
+ warp/native/apic_internal.h      |   2 +-
+ warp/native/builtin.h            |  63 +++++-
+ warp/native/bvh.cu               |  25 ++-
+ warp/native/bvh_cubql.cu         |   2 +
+ warp/native/crt.h                |   8 +-
+ warp/native/cuBQL/builder/cuda.h |   2 +
+ warp/native/cuBQL/bvh.h          |   2 +-
+ warp/native/cuBQL/math/common.h  |   2 +-
+ warp/native/cuBQL/math/math.h    |   4 +-
+ warp/native/cuBQL/math/vec.h     |   2 +-
+ warp/native/cuda_util.cpp        | 250 ++++++++++++++-------
+ warp/native/cuda_util.h          |   2 +
+ warp/native/deterministic.h      |   2 +-
+ warp/native/musa_compat.h        | 372 +++++++++++++++++++++++++++++++
+ warp/native/sparse.cu            |  63 +++++-
+ warp/native/texture.cpp          |   7 +
+ warp/native/texture.h            |  39 +++-
+ warp/native/tile.h               |   2 +-
+ warp/native/tile_reduce.h        |  16 +-
+ warp/native/volume_builder.cu    |   2 +
+ warp/native/warp.cpp             |   9 +
+ warp/native/warp.cu              | 171 +++++++++++++-
+ warp/native/warp.h               |   2 +
+ 34 files changed, 1131 insertions(+), 189 deletions(-)
+ create mode 100644 changelog/+musa-backend.added.md
+ create mode 100644 warp/native/musa_compat.h
+
+diff --git a/build_lib.py b/build_lib.py
+index 65e827a..fcbc3ef 100644
+--- a/build_lib.py
++++ b/build_lib.py
+@@ -351,6 +351,11 @@ def main(argv: list[str] | None = None) -> int:
+         default=True,
+         help="Build with CUDA support (auto-detects CUDA Toolkit). Use --no-cuda for a CPU-only build",
+     )
++    group_build.add_argument(
++        "--musa",
++        action="store_true",
++        help="Build for Moore Threads MUSA on Linux (use --cuda-path to select the MUSA SDK)",
++    )
+     group_build.add_argument(
+         "--clang-build-toolchain",
+         action=argparse.BooleanOptionalAction,
+@@ -441,6 +446,9 @@ def main(argv: list[str] | None = None) -> int:
+         print("  Use --build-llvm to build LLVM from source")
+         return 1
+ 
++    if args.musa and (sys.platform != "linux" or not args.cuda or args.clang_build_toolchain):
++        parser.error("--musa requires Linux and is incompatible with --no-cuda and --clang-build-toolchain")
++
+     # Validate --no-cuda conflicts
+     if not args.cuda:
+         if args.cuda_path:
+@@ -485,7 +493,13 @@ def main(argv: list[str] | None = None) -> int:
+             return 1
+ 
+     # setup CUDA Toolkit path
+-    if platform.system() == "Darwin" or not args.cuda:
++    if args.musa:
++        args.cuda_path = args.cuda_path or os.environ.get("MUSA_HOME", "/usr/local/musa")
++        if not os.access(os.path.join(args.cuda_path, "bin", "mcc"), os.X_OK):
++            parser.error(f"MUSA compiler mcc not found in {args.cuda_path}/bin")
++        args.use_libmathdx = False
++        args.libmathdx_path = None
++    elif platform.system() == "Darwin" or not args.cuda:
+         if not args.cuda:
+             print("CUDA support disabled (--no-cuda)")
+         args.cuda_path = None
+diff --git a/changelog/+musa-backend.added.md b/changelog/+musa-backend.added.md
+new file mode 100644
+index 0000000..5e45861
+--- /dev/null
++++ b/changelog/+musa-backend.added.md
+@@ -0,0 +1,6 @@
++<!--
++SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++SPDX-License-Identifier: Apache-2.0
++-->
++
++Add a Linux build for Moore Threads MTT S5000 using `build_lib.py --musa --no-standalone` with the MUSA 5.2 SDK. Warp exposes MUSA GPUs under the usual `cuda:N` aliases and shares tensor memory and streams with Torch MUSA.
+diff --git a/pyproject.toml b/pyproject.toml
+index 2bc2790..c4d3919 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -340,6 +340,7 @@ transformd = "transformd"
+ CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN = "CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN"
+ ba = "ba"
+ cudaMemcpy3DParms = "cudaMemcpy3DParms"
++musaMemcpy3DParms = "musaMemcpy3DParms"
+ 
+ [tool.pyright]
+ extraPaths = ["."]
+diff --git a/warp/_src/build_dll.py b/warp/_src/build_dll.py
+index 10d25b8..7dbd6b4 100644
+--- a/warp/_src/build_dll.py
++++ b/warp/_src/build_dll.py
+@@ -594,6 +594,7 @@ def build_dll_for_arch(
+     mode = args.mode if (mode is None) else mode
+     cuda_home = args.cuda_path
+     cuda_cmd = None
++    musa = bool(cu_paths and getattr(args, "musa", False))
+ 
+     # Derive a unique tag from dll_path for object file names to allow parallel builds
+     _obj_tag = "." + os.path.splitext(os.path.basename(dll_path))[0].replace(".", "_")
+@@ -601,7 +602,7 @@ def build_dll_for_arch(
+     # Add LLVM bin directory to PATH
+     add_llvm_bin_to_path(args)
+ 
+-    if args.quick or cu_paths is None:
++    if args.quick or musa or cu_paths is None:
+         cuda_compat_enabled = "WP_ENABLE_CUDA_COMPATIBILITY=0"
+     else:
+         cuda_compat_enabled = "WP_ENABLE_CUDA_COMPATIBILITY=1"
+@@ -617,7 +618,7 @@ def build_dll_for_arch(
+ 
+     native_dir = os.path.join(warp_home, "native")
+ 
+-    if cu_paths:
++    if cu_paths and not musa:
+         # check CUDA Toolkit version
+         ctk_version = get_cuda_toolkit_version(cuda_home)
+         if ctk_version < MIN_CTK_VERSION:
+@@ -848,7 +849,10 @@ def build_dll_for_arch(
+             else:
+                 version = ""
+ 
+-        cpp_flags = f'-Werror -Wuninitialized {version} --std=c++17 -fno-rtti -DWP_BUILD_DLL -D{cuda_enabled} -D{mathdx_enabled} -D{cuda_compat_enabled} -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -D_GLIBCXX_USE_CXX11_ABI=0 -I"{native_dir}" {includes} '
++        cpp_flags = f'-Werror -Wuninitialized --std=c++17 -fno-rtti -DWP_BUILD_DLL -D{cuda_enabled} -D{mathdx_enabled} -D{cuda_compat_enabled} -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -D_GLIBCXX_USE_CXX11_ABI=0 -I"{native_dir}" {includes} '
++
++        if musa:
++            cpp_flags += "-DWP_ENABLE_MUSA=1 "
+ 
+         if mode == "debug":
+             cpp_flags += "-Og -g -D_DEBUG -DWP_ENABLE_DEBUG=1"
+@@ -875,7 +879,7 @@ def build_dll_for_arch(
+                 cpp_out = cpp_path + _obj_tag + ".o"
+                 ld_inputs.append(quote(cpp_out))
+                 extra_flags = ""
+-                cpp_cmd = f'{cpp_compiler} {cpp_flags}{extra_flags} -c "{cpp_path}" -o "{cpp_out}"'
++                cpp_cmd = f'{cpp_compiler} {version} {cpp_flags}{extra_flags} -c "{cpp_path}" -o "{cpp_out}"'
+                 cpp_cmds.append(cpp_cmd)
+ 
+             if args.jobs <= 1:
+@@ -890,6 +894,15 @@ def build_dll_for_arch(
+                 for cu_path in cu_paths:
+                     cu_out = cu_path + _obj_tag + ".o"
+ 
++                    if musa:
++                        mcc = quote(os.path.join(cuda_home, "bin", "mcc"))
++                        cuda_cmd = (
++                            f'{mcc} -x musa --offload-arch=mp_31 {cpp_flags} -Wno-error -c "{cu_path}" -o "{cu_out}"'
++                        )
++                        cuda_cmds.append(cuda_cmd)
++                        ld_inputs.append(quote(cu_out))
++                        continue
++
+                     _nvcc_opts = [
+                         opt.replace("@filename@", os.path.basename(cu_path).replace(".", "_")) for opt in nvcc_opts
+                     ]
+@@ -910,7 +923,9 @@ def build_dll_for_arch(
+ 
+                     ld_inputs.append(quote(cu_out))
+ 
+-                if args.use_dynamic_cuda:
++                if musa:
++                    ld_inputs.append(f'-L"{cuda_home}/lib" -lmusart -lmtrtc -lpthread -ldl -lrt')
++                elif args.use_dynamic_cuda:
+                     ld_inputs.append(
+                         f'-L"{cuda_home}/lib64" -L"{cuda_home}/lib" -lcudart -lnvrtc -lnvptxcompiler_static -lpthread -ldl -lrt'
+                     )
+diff --git a/warp/_src/codegen.py b/warp/_src/codegen.py
+index f5dcb0a..e5bd941 100644
+--- a/warp/_src/codegen.py
++++ b/warp/_src/codegen.py
+@@ -1822,6 +1822,9 @@ def specialize_callable_func(func, callable_arg_values):
+ def get_arg_type(arg: Var | Any) -> type:
+     arg = strip_reference(arg)
+ 
++    if arg is Any:
++        return Any
++
+     if isinstance(arg, Var):
+         if get_origin(arg.type) is tuple:
+             return get_args(arg.type)
+@@ -7692,7 +7695,9 @@ cuda_module_header = """
+ #include "deterministic.h"
+ 
+ // Map wp.breakpoint() to a device brkpt at the call site so cuda-gdb attributes the stop to the generated .cu line
+-#if defined(__CUDACC__) && !defined(_MSC_VER)
++#if WP_ENABLE_MUSA
++#define __debugbreak() __assert_fail("Warp breakpoint", __FILE__, __LINE__, __func__)
++#elif defined(__CUDACC__) && !defined(_MSC_VER)
+ #define __debugbreak() __brkpt()
+ #endif
+ 
+@@ -7701,7 +7706,11 @@ cuda_module_header = """
+ #define builtin_tid3d(x, y, z) wp::tid(x, y, z, _idx, dim)
+ #define builtin_tid4d(x, y, z, w) wp::tid(x, y, z, w, _idx, dim)
+ 
++#if WP_ENABLE_MUSA
++#define builtin_block_dim() WP_TILE_BLOCK_DIM
++#else
+ #define builtin_block_dim() wp::block_dim()
++#endif
+ 
+ // CUDA Thread Block Cluster shape declaration. Expands to __cluster_dims__
+ // only on devices that support clusters (compute capability 9.0+); otherwise
+diff --git a/warp/_src/context.py b/warp/_src/context.py
+index db682dd..516b64b 100644
+--- a/warp/_src/context.py
++++ b/warp/_src/context.py
+@@ -1158,12 +1158,14 @@ class KernelHooks:
+         det_launch_meta: DeterministicMeta | None = None,
+         forward_smem_shortfall: str | None = None,
+         backward_smem_shortfall: str | None = None,
++        musa_uses_tiles: bool = False,
+     ):
+         self.forward = forward
+         self.backward = backward
+ 
+         self.forward_smem_bytes = forward_smem_bytes
+         self.backward_smem_bytes = backward_smem_bytes
++        self.musa_uses_tiles = musa_uses_tiles or bool(forward_smem_bytes or backward_smem_bytes)
+ 
+         # Shortfall clause for a direction whose dynamic shared memory could not be configured,
+         # or None when it configured cleanly. Formatted once here because every input is fixed
+@@ -3836,6 +3838,11 @@ class ModuleBuilder:
+             options = self.options | kernel.options
+ 
+             meta[forward_name + "_smem_bytes"] = kernel.adj.get_total_required_shared()
++            if runtime.is_musa_enabled:
++                meta[forward_name + "_musa_uses_tiles"] = any(
++                    warp._src.types.is_tile(v.type) or warp._src.types.is_tile_stack(v.type)
++                    for v in kernel.adj.variables
++                )
+             if options["enable_backward"] and options.get("entry_point_abi", "warp") == "warp":
+                 meta[backward_name + "_smem_bytes"] = kernel.adj.get_total_required_shared_backward()
+ 
+@@ -4247,6 +4254,7 @@ class ModuleExec:
+                 det_launch_meta=self.det_launch_meta_map.get(name),
+                 forward_smem_shortfall=forward_smem_shortfall,
+                 backward_smem_shortfall=backward_smem_shortfall,
++                musa_uses_tiles=self.meta.get(forward_name + "_musa_uses_tiles", False),
+             )
+ 
+         else:
+@@ -4864,6 +4872,9 @@ class Module:
+                     "Either 'device' or 'output_arch' must be provided to determine compilation architecture"
+                 )
+ 
++        if runtime.is_musa_enabled:
++            return f"{module_name_short}.mp{final_arch}.fatbin"
++
+         # Determine if we should compile to PTX or CUBIN
+         if use_ptx is None:
+             if device:
+@@ -4898,6 +4909,8 @@ class Module:
+         module_name = self.get_module_identifier(block_dim=options["block_dim"])
+         output_name = os.path.basename(binary_path)
+         variant = re.fullmatch(rf"{re.escape(module_name)}\.sm{output_arch}(a|f)?\.(ptx|cubin)", output_name)
++        if runtime.is_musa_enabled:
++            variant = re.fullmatch(rf"{re.escape(module_name)}\.mp{output_arch}\.fatbin", output_name)
+         source_path = os.path.join(os.path.dirname(binary_path), module_name + ".cu")
+         try:
+             source_stat = _apic_source_identity(os.stat(source_path))
+@@ -4919,7 +4932,7 @@ class Module:
+             "source_path": source_path,
+             "source_stat": source_stat,
+             "source_filename": os.path.splitext(output_name)[0] + ".cu",
+-            "arch_suffix": (variant.group(1) or "") if variant else "",
++            "arch_suffix": (variant.group(1) or "") if variant and not runtime.is_musa_enabled else "",
+             "fallback_reason": fallback_reason,
+             "recipe": {
+                 "debug": options["mode"] == "debug",
+@@ -5115,7 +5128,13 @@ class Module:
+             # Default to O2 for CPU, O3 for CUDA
+             opt = 2 if is_cpu else 3
+ 
+-        if opt != 3 and not is_cpu and runtime.toolkit_version is not None and runtime.toolkit_version < (12, 9):
++        if (
++            opt != 3
++            and not is_cpu
++            and not runtime.is_musa_enabled
++            and runtime.toolkit_version is not None
++            and runtime.toolkit_version < (12, 9)
++        ):
+             log_warning("Optimization level other than 3 has no effect on CUDA versions prior to 12.9.", once=True)
+ 
+         if (
+@@ -5951,6 +5970,9 @@ class Stream:
+                 raise RuntimeError(f"Failed to create stream on device {device}")
+             self.owner = True
+ 
++        if self.cuda_stream and device.runtime.is_musa_enabled:
++            device.runtime._musa_streams.add(self)
++
+     def __del__(self):
+         if not self.cuda_stream:
+             return
+@@ -6491,13 +6513,16 @@ class Device:
+                 If ``None``, falls back to global config or automatic determination.
+ 
+         Returns:
+-            ``"ptx"``, ``"cubin"``, or ``None`` for CPU devices.
++            ``"ptx"`` or ``"cubin"`` on CUDA, ``"fatbin"`` on MUSA, or ``None`` on CPU.
+         """
+ 
+         if self.is_cpu:
+             # CPU devices don't use CUDA compilation
+             return None
+ 
++        if self.runtime.is_musa_enabled:
++            return "fatbin"
++
+         if not self.is_cubin_supported:
+             return "ptx"
+ 
+@@ -8282,6 +8307,8 @@ class Runtime:
+ 
+             self.core.wp_is_cuda_enabled.argtypes = None
+             self.core.wp_is_cuda_enabled.restype = ctypes.c_int
++            self.core.wp_is_musa_enabled.argtypes = None
++            self.core.wp_is_musa_enabled.restype = ctypes.c_int
+             self.core.wp_is_cuda_compatibility_enabled.argtypes = None
+             self.core.wp_is_cuda_compatibility_enabled.restype = ctypes.c_int
+             self.core.wp_is_mathdx_enabled.argtypes = None
+@@ -8860,6 +8887,8 @@ class Runtime:
+         self.context_map[None] = self.cpu_device
+ 
+         self.is_cuda_enabled = bool(self.core.wp_is_cuda_enabled())
++        self.is_musa_enabled = bool(self.core.wp_is_musa_enabled())
++        self._musa_streams = weakref.WeakSet() if self.is_musa_enabled else None
+         self.is_cuda_compatibility_enabled = bool(self.core.wp_is_cuda_compatibility_enabled())
+ 
+         self.toolkit_version = None  # CTK version used to build the core lib
+@@ -8974,9 +9003,9 @@ class Runtime:
+                 greeting.append(f"   Git commit: {warp.config._git_commit_hash}")
+ 
+             if cuda_device_count > 0:
+-                # print CUDA version info
++                backend = "MUSA" if self.is_musa_enabled else "CUDA"
+                 greeting.append(
+-                    f"   CUDA Toolkit {self.toolkit_version[0]}.{self.toolkit_version[1]}, Driver {self.driver_version[0]}.{self.driver_version[1]}"
++                    f"   {backend} Toolkit {self.toolkit_version[0]}.{self.toolkit_version[1]}, Driver {self.driver_version[0]}.{self.driver_version[1]}"
+                 )
+             else:
+                 # briefly explain lack of CUDA devices
+@@ -9008,7 +9037,7 @@ class Runtime:
+                 alias_str = f'"{cuda_device.alias}"'
+                 if cuda_device.is_primary:
+                     name_str = f'"{cuda_device.name}"'
+-                    arch_str = f"sm_{cuda_device.arch}"
++                    arch_str = f"mp_{cuda_device.arch}" if self.is_musa_enabled else f"sm_{cuda_device.arch}"
+                     mem_str = f"{cuda_device.total_memory / 1024 / 1024 / 1024:.0f} GiB"
+                     if cuda_device.is_mempool_supported:
+                         if cuda_device.is_mempool_enabled:
+@@ -11524,6 +11553,27 @@ def _raise_cuda_launch_error(kernel: Kernel, device: Device, hooks: KernelHooks,
+     raise RuntimeError(f"Error launching kernel: {kernel.key} on device {device}: {err}")
+ 
+ 
++def _musa_launch_block_dim(kernel: Kernel, device: Device, hooks: KernelHooks, dim: int, block_dim: int) -> int:
++    # MUSA 5.2 accepts launches beyond the compiled __launch_bounds__.
++    limit = kernel.options.get("launch_bounds")
++    if limit is not None:
++        if not isinstance(limit, int):
++            limit = limit[0]
++        if block_dim > limit:
++            raise RuntimeError(
++                f"Error launching kernel: {kernel.key} on device {device}: "
++                f"Warp CUDA error: MUSA block dimension {block_dim} exceeds the kernel's launch bound of {limit}."
++            )
++
++    if dim % block_dim and hooks.musa_uses_tiles:
++        # MUSA block barriers wait even for threads that returned at the kernel bounds check.
++        # Use only the active threads when the entire launch fits in one block.
++        if dim < block_dim:
++            return dim
++        raise RuntimeError(f"MUSA tiled kernel '{kernel.key}' requires a full final block for a multi-block launch.")
++    return block_dim
++
++
+ class Launch:
+     """Represent all data required for a kernel launch so that launches can be replayed quickly.
+ 
+@@ -11864,6 +11914,11 @@ class Launch:
+             else:
+                 invoke(self.kernel, self.hooks, self.params, self.adjoint)
+         else:
++            launch_block_dim = self.block_dim
++            if runtime.is_musa_enabled:
++                launch_block_dim = _musa_launch_block_dim(
++                    self.kernel, self.device, self.hooks, self.bounds.size, self.block_dim
++                )
+             if stream is None:
+                 stream = self.device.stream
+ 
+@@ -11902,7 +11957,7 @@ class Launch:
+                     self.hooks.backward,
+                     self.bounds.size,
+                     self.max_blocks,
+-                    self.block_dim,
++                    launch_block_dim,
+                     int(self.grid_stride),
+                     self.cluster_dim,
+                     self.hooks.backward_smem_bytes,
+@@ -11917,7 +11972,7 @@ class Launch:
+                     self.hooks.forward,
+                     self.bounds.size,
+                     self.max_blocks,
+-                    self.block_dim,
++                    launch_block_dim,
+                     int(self.grid_stride),
+                     self.cluster_dim,
+                     self.hooks.forward_smem_bytes,
+@@ -12398,6 +12453,9 @@ def launch(
+                 invoke(kernel, hooks, params, adjoint)
+ 
+         else:
++            launch_block_dim = block_dim
++            if runtime.is_musa_enabled and not record_cmd:
++                launch_block_dim = _musa_launch_block_dim(kernel, device, hooks, bounds.size, block_dim)
+             kernel_args = [ctypes.c_void_p(ctypes.addressof(x)) for x in params]
+             kernel_params = (ctypes.c_void_p * len(kernel_args))(*kernel_args)
+ 
+@@ -12464,7 +12522,7 @@ def launch(
+                         hooks.backward,
+                         bounds.size,
+                         max_blocks,
+-                        block_dim,
++                        launch_block_dim,
+                         int(kernel.grid_stride),
+                         cluster_dim,
+                         hooks.backward_smem_bytes,
+@@ -12512,7 +12570,7 @@ def launch(
+                         hooks.forward,
+                         bounds.size,
+                         max_blocks,
+-                        block_dim,
++                        launch_block_dim,
+                         int(kernel.grid_stride),
+                         cluster_dim,
+                         hooks.forward_smem_bytes,
+@@ -13900,6 +13958,21 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
+     if graph is None:
+         raise RuntimeError("Graph capture is not active on this stream")
+ 
++    if runtime.is_musa_enabled:
++        # Updating the graph's node dependencies does not rejoin forked streams
++        # in MUSA 5.2. Record an event on each participating side stream.
++        capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
++        joined = {stream.cuda_stream}
++        if capture_id:
++            for side in tuple(runtime._musa_streams):
++                if (
++                    side.device == device
++                    and side.cuda_stream not in joined
++                    and runtime.core.wp_cuda_stream_get_capture_id(side.cuda_stream) == capture_id
++                ):
++                    stream.wait_stream(side)
++                    joined.add(side.cuda_stream)
++
+     _unregister_capture(device, stream, graph)
+ 
+     # get the graph executable
+diff --git a/warp/_src/dlpack.py b/warp/_src/dlpack.py
+index 4df7656..737350a 100644
+--- a/warp/_src/dlpack.py
++++ b/warp/_src/dlpack.py
+@@ -105,7 +105,7 @@ def _device_to_dlpack(wp_device: warp._src.context.Device) -> DLDevice:
+         dl_device.device_type = DLDeviceType.kDLCPU
+         dl_device.device_id = 0
+     elif wp_device.is_cuda:
+-        dl_device.device_type = DLDeviceType.kDLCUDA
++        dl_device.device_type = DLDeviceType.kDLExtDev if wp_device.runtime.is_musa_enabled else DLDeviceType.kDLCUDA
+         dl_device.device_id = wp_device.ordinal
+     else:
+         raise RuntimeError(f"Invalid device type converting to DLPack: {wp_device}")
+@@ -195,6 +195,7 @@ def device_from_dlpack(dl_device):
+     elif (
+         dl_device.device_type.value == DLDeviceType.kDLCUDA
+         or dl_device.device_type.value == DLDeviceType.kDLCUDAManaged
++        or (dl_device.device_type.value == DLDeviceType.kDLExtDev and warp._src.context.runtime.is_musa_enabled)
+     ):
+         return warp._src.context.runtime.cuda_devices[dl_device.device_id]
+     else:
+@@ -582,7 +583,9 @@ def from_dlpack(source, dtype=None, hint=None) -> warp.array | warp.Texture:
+     if hasattr(source, "__dlpack__"):
+         device_type, device_id = source.__dlpack_device__()
+         # Check if the source lives on a CUDA device
+-        if device_type in (DLDeviceType.kDLCUDA, DLDeviceType.kDLCUDAManaged):
++        if device_type in (DLDeviceType.kDLCUDA, DLDeviceType.kDLCUDAManaged) or (
++            device_type == DLDeviceType.kDLExtDev and warp._src.context.runtime.is_musa_enabled
++        ):
+             # Assume that the caller will use the array on its device's current stream.
+             # Note that we pass 1 for the null stream, per DLPack spec.
+             cuda_stream = warp.get_cuda_device(device_id).stream.cuda_stream or 1
+diff --git a/warp/_src/thirdparty/dlpack.py b/warp/_src/thirdparty/dlpack.py
+index 1079ac4..bd36e8c 100644
+--- a/warp/_src/thirdparty/dlpack.py
++++ b/warp/_src/thirdparty/dlpack.py
+@@ -21,6 +21,7 @@ class DLDeviceType(ctypes.c_int):
+     kDLVPI = 9
+     kDLROCM = 10
+     kDLROCMHost = 11
++    kDLExtDev = 12
+     kDLCUDAManaged = 13
+     kDLOneAPI = 14
+ 
+@@ -35,6 +36,7 @@ class DLDeviceType(ctypes.c_int):
+             self.kDLVPI: "VPI",
+             self.kDLROCM: "ROCM",
+             self.kDLROCMHost: "ROMCHost",
++            self.kDLExtDev: "ExtDev",
+             self.kDLCUDAManaged: "CUDAManaged",
+             self.kDLOneAPI: "oneAPI",
+         }[self.value]
+diff --git a/warp/_src/torch.py b/warp/_src/torch.py
+index 11cfa37..5ebdc4f 100644
+--- a/warp/_src/torch.py
++++ b/warp/_src/torch.py
+@@ -26,28 +26,32 @@ def device_from_torch(torch_device: torch.device | str) -> warp.Device:
+     Raises:
+         RuntimeError: Torch device does not have a corresponding Warp device
+     """
+-    if type(torch_device) is str:
+-        warp_device = warp._src.context.runtime.device_map.get(torch_device)
++    warp.init()
++    runtime = warp._src.context.runtime
++
++    if isinstance(torch_device, str):
++        if runtime.is_musa_enabled:
++            kind, sep, ordinal = torch_device.partition(":")
++            if kind == "musa":
++                torch_device = f"cuda{sep}{ordinal}"
++
++        if torch_device == "cuda":
++            return runtime.get_current_cuda_device()
++        warp_device = runtime.device_map.get(torch_device)
+         if warp_device is not None:
+             return warp_device
+-        elif torch_device == "cuda":
+-            return warp._src.context.runtime.get_current_cuda_device()
+-        else:
+-            raise RuntimeError(f"Unsupported Torch device {torch_device}")
+-    else:
+-        try:
+-            if torch_device.type == "cuda":
+-                return warp._src.context.runtime.cuda_devices[torch_device.index]
+-            elif torch_device.type == "cpu":
+-                return warp._src.context.runtime.cpu_device
+-            else:
+-                raise RuntimeError(f"Unsupported Torch device type {torch_device.type}")
+-        except Exception as e:
+-            import torch  # noqa: PLC0415
++        raise RuntimeError(f"Unsupported Torch device {torch_device}")
+ 
+-            if not isinstance(torch_device, torch.device):
+-                raise ValueError("Argument must be a torch.device object or a string") from e
+-            raise
++    try:
++        if torch_device.type == "cpu":
++            return runtime.cpu_device
++        if torch_device.type == "cuda" or (runtime.is_musa_enabled and torch_device.type == "musa"):
++            if torch_device.index is None:
++                return runtime.get_current_cuda_device()
++            return runtime.cuda_devices[torch_device.index]
++        raise RuntimeError(f"Unsupported Torch device type {torch_device.type}")
++    except AttributeError as e:
++        raise ValueError("Argument must be a torch.device object or a string") from e
+ 
+ 
+ def device_to_torch(warp_device: warp.DeviceLike) -> str:
+@@ -60,11 +64,11 @@ def device_to_torch(warp_device: warp.DeviceLike) -> str:
+         RuntimeError: The Warp device is not compatible with PyTorch.
+     """
+     device = warp.get_device(warp_device)
+-    if device.is_cpu or device.is_primary:
++    if device.is_cpu or (device.is_primary and not device.runtime.is_musa_enabled):
+         return str(device)
+-    elif device.is_cuda and device.is_uva:
+-        # it's not a primary context, but torch can access the data ptr directly thanks to UVA
+-        return f"cuda:{device.ordinal}"
++    if device.is_primary or (device.is_cuda and device.is_uva):
++        backend = "musa" if device.runtime.is_musa_enabled else "cuda"
++        return f"{backend}:{device.ordinal}"
+     raise RuntimeError(f"Warp device {device} is not compatible with torch")
+ 
+ 
+@@ -372,11 +376,16 @@ def to_torch(a: warp.array, requires_grad: bool | None = None):
+     # (it exposes as uint16), so use DLPack for a correct dtype round-trip.
+     # This also covers compound types (vectors/matrices) whose scalar type is bfloat16.
+     scalar_type = getattr(a.dtype, "_wp_scalar_type_", a.dtype)
+-    if scalar_type is warp.bfloat16:
++    is_musa = a.device.is_cuda and a.device.runtime.is_musa_enabled
++    if is_musa or scalar_type is warp.bfloat16:
++        if is_musa:
++            import torch_musa  # noqa: F401, PLC0415
+         t = torch.from_dlpack(warp.to_dlpack(a))
++        if is_musa and t.dtype != dtype_to_torch(scalar_type):
++            t = t.view(dtype_to_torch(scalar_type))
+         t.requires_grad = requires_grad
+         if requires_grad and a.requires_grad:
+-            t.grad = torch.from_dlpack(warp.to_dlpack(a.grad))
++            t.grad = to_torch(a.grad, requires_grad=False)
+             t.grad._warp_grad_array = a.grad
+         # prevent GC of the Warp array while the tensor is alive
+         t._warp_array = a
+@@ -417,15 +426,25 @@ def stream_from_torch(stream_or_device=None):
+     """
+     import torch  # noqa: PLC0415
+ 
+-    if isinstance(stream_or_device, torch.cuda.Stream):
++    warp.init()
++    is_musa = warp._src.context.runtime.is_musa_enabled
++    if is_musa:
++        import torch_musa  # noqa: PLC0415
++
++        backend = torch_musa
++    else:
++        backend = torch.cuda
++
++    if isinstance(stream_or_device, backend.Stream):
+         stream = stream_or_device
+     else:
+-        # assume arg is a torch device
+-        stream = torch.cuda.current_stream(stream_or_device)
++        if is_musa and stream_or_device is not None and not isinstance(stream_or_device, int):
++            stream_or_device = device_to_torch(device_from_torch(stream_or_device))
++        stream = backend.current_stream(stream_or_device)
+ 
+     device = device_from_torch(stream.device)
+-
+-    warp_stream = warp.Stream(device, cuda_stream=stream.cuda_stream)
++    stream_ptr = stream.musa_stream if is_musa else stream.cuda_stream
++    warp_stream = warp.Stream(device, cuda_stream=stream_ptr)
+ 
+     # save a reference to the source stream, otherwise it may be destroyed
+     warp_stream._torch_stream = stream
+@@ -451,7 +470,13 @@ def stream_to_torch(stream_or_device=None):
+ 
+     device = device_to_torch(stream.device)
+ 
+-    torch_stream = torch.cuda.ExternalStream(stream.cuda_stream, device=device)
++    if stream.device.runtime.is_musa_enabled:
++        import torch_musa  # noqa: PLC0415
++
++        backend = torch_musa
++    else:
++        backend = torch.cuda
++    torch_stream = backend.ExternalStream(stream.cuda_stream, device=device)
+ 
+     # save a reference to the source stream, otherwise it may be destroyed
+     torch_stream._warp_stream = stream
+diff --git a/warp/_src/types.py b/warp/_src/types.py
+index c03f2ff..f839133 100644
+--- a/warp/_src/types.py
++++ b/warp/_src/types.py
+@@ -3909,19 +3909,31 @@ class array(Array[DType, NDim]):
+             # which takes take of initializing Warp if needed.
+             device = warp._src.context.get_device(device)
+ 
++        dlpack_dtype = None
++        if (
++            device.is_cuda
++            and device.runtime.is_musa_enabled
++            and not hasattr(data, "__cuda_array_interface__")
++            and hasattr(data, "__dlpack_device__")
++            and data.__dlpack_device__() == (warp._src.dlpack.DLDeviceType.kDLExtDev, device.ordinal)
++        ):
++            # Torch MUSA exposes device memory via DLPack.
++            data = warp._src.dlpack.from_dlpack(data)
++            dlpack_dtype = data.dtype
++
+         if device.is_cuda and hasattr(data, "__cuda_array_interface__"):
+             desc = data.__cuda_array_interface__
+             data_shape = desc.get("shape")
+             data_strides = desc.get("strides")
+             data_dtype_np = np.dtype(desc.get("typestr"))
+-            data_dtype = dtype_from_numpy(data_dtype_np)
++            data_dtype = dlpack_dtype or dtype_from_numpy(data_dtype_np)
+             data_ptr = desc.get("data")[0]
+ 
+             if dtype is Any:
+                 dtype = data_dtype
+             else:
+                 # Warn if the data type is compatible with the requested dtype
+-                if not np_dtype_is_compatible(data_dtype_np, dtype):
++                if scalar_dtype is not dlpack_dtype and not np_dtype_is_compatible(data_dtype_np, dtype):
+                     log_warning(
+                         f"The input data type {data_dtype_np} does not appear to be "
+                         f"compatible with the requested dtype {dtype}. If "
+@@ -4572,7 +4584,8 @@ class array(Array[DType, NDim]):
+             raise RuntimeError("Array has no device assigned")
+ 
+         if self.device.is_cuda:
+-            return (warp._src.dlpack.DLDeviceType.kDLCUDA, self.device.ordinal)
++            dl_device = warp._src.dlpack._device_to_dlpack(self.device)
++            return (dl_device.device_type.value, dl_device.device_id)
+         elif self.pinned:
+             return (warp._src.dlpack.DLDeviceType.kDLCUDAHost, 0)
+         else:
+diff --git a/warp/native/api.h b/warp/native/api.h
+index cbaa2f8..1af3280 100644
+--- a/warp/native/api.h
++++ b/warp/native/api.h
+@@ -3,6 +3,10 @@
+ 
+ #pragma once
+ 
++#ifndef WP_ENABLE_MUSA
++#define WP_ENABLE_MUSA 0
++#endif
++
+ // Define WP_BUILD_DLL only when building Warp's native shared libraries.
+ // Windows consumers leave it undefined so WP_API imports Warp's symbols.
+ 
+diff --git a/warp/native/apic_internal.h b/warp/native/apic_internal.h
+index fdcf8a3..bce6f6e 100644
+--- a/warp/native/apic_internal.h
++++ b/warp/native/apic_internal.h
+@@ -20,7 +20,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
+-#ifdef __CUDACC__
++#if defined(__CUDACC__) && !WP_ENABLE_MUSA
+ #include <cudaTypedefs.h>
+ #endif
+ 
+diff --git a/warp/native/builtin.h b/warp/native/builtin.h
+index 9994e6a..0da225a 100644
+--- a/warp/native/builtin.h
++++ b/warp/native/builtin.h
+@@ -85,11 +85,11 @@
+ #define M_SQRT_PI_2 0.88622692545275801364908374167057  // sqrt(pi)/2
+ #endif
+ 
+-#if defined(__CUDACC__) && !defined(_MSC_VER)
++#if defined(__CUDACC__) && !defined(_MSC_VER) && !WP_ENABLE_MUSA
+ __device__ inline void __debugbreak() { __brkpt(); }
+ #endif
+ 
+-#if defined(__clang__) && defined(__CUDA__) && !defined(WP_NO_CRT)
++#if defined(__clang__) && defined(__CUDA__) && !defined(WP_NO_CRT) && !WP_ENABLE_MUSA
+ // clang compiling CUDA code, host and device (NOTE: Used when building core library with Clang).
+ // Excluded for JIT-compiled kernels (WP_NO_CRT) where cuda_crt.h provides __half.
+ #include <cuda_fp16.h>
+@@ -273,16 +273,24 @@ typedef wp_bfloat16 bfloat16;
+ 
+ inline __device__ float approx_rcp(float a)
+ {
++#if WP_ENABLE_MUSA
++    return 1.0f / a;
++#else
+     float r;
+     asm("rcp.approx.f32 %0, %1;" : "=f"(r) : "f"(a));
+     return r;
++#endif
+ }
+ 
+ inline __device__ double approx_rcp(double a)
+ {
++#if WP_ENABLE_MUSA
++    return 1.0 / a;
++#else
+     double r;
+     asm("rcp.approx.ftz.f64 %0, %1;" : "=d"(r) : "d"(a));
+     return r;
++#endif
+ }
+ 
+ inline __device__ float16 approx_rcp(float16 a)
+@@ -296,9 +304,13 @@ inline __device__ bfloat16 approx_rcp(bfloat16 a) { return bfloat16(approx_rcp(f
+ 
+ inline __device__ float approx_div(float a, float b)
+ {
++#if WP_ENABLE_MUSA
++    return a / b;
++#else
+     float r;
+     asm("div.approx.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+     return r;
++#endif
+ }
+ 
+ inline __device__ double approx_div(double a, double b)
+@@ -369,16 +381,26 @@ inline CUDA_CALLABLE float wp_bfloat16_bits_to_float_sw(unsigned short u)
+ 
+ CUDA_CALLABLE inline half float_to_half(float x)
+ {
++#if WP_ENABLE_MUSA
++    half h;
++    h.u = __half_as_ushort(__float2half_rn(x));
++    return h;
++#else
+     half h;
+     asm("{  cvt.rn.f16.f32 %0, %1;}\n" : "=h"(h.u) : "f"(x));
+     return h;
++#endif
+ }
+ 
+ CUDA_CALLABLE inline float half_to_float(half x)
+ {
++#if WP_ENABLE_MUSA
++    return __half2float(__ushort_as_half(x.u));
++#else
+     float val;
+     asm("{  cvt.f32.f16 %0, %1;}\n" : "=f"(val) : "h"(x.u));
+     return val;
++#endif
+ }
+ 
+ #ifndef WP_NO_BFLOAT16
+@@ -2138,7 +2160,9 @@ CUDA_CALLABLE inline void slice_assert_step_nonzero(const slice_t& slice)
+         return;
+     }
+ 
+-#if defined(__CUDA_ARCH__)
++#if defined(__CUDA_ARCH__) && WP_ENABLE_MUSA
++    __assert_fail("slice step cannot be zero", __FILE__, __LINE__, __func__);
++#elif defined(__CUDA_ARCH__)
+     printf("slice step cannot be zero\n");
+     __trap();
+ #else
+@@ -2195,7 +2219,12 @@ template <typename T> inline CUDA_CALLABLE T atomic_add(T* buf, T value)
+     buf[0] += value;
+     return old;
+ #else
+-    return atomicAdd(buf, value);
++#if WP_ENABLE_MUSA
++    if constexpr (__is_same(T, uint64))
++        return atomicAdd(reinterpret_cast<unsigned long long*>(buf), static_cast<unsigned long long>(value));
++    else
++#endif
++        return atomicAdd(buf, value);
+ #endif
+ }
+ 
+@@ -2219,6 +2248,10 @@ template <> inline CUDA_CALLABLE float16 atomic_add(float16* buf, float16 value)
+     float16 old = buf[0];
+     buf[0] += value;
+     return old;
++#elif WP_ENABLE_MUSA
++    float16 result;
++    result.u = __half_as_ushort(atomicAdd(reinterpret_cast<__half*>(buf), __ushort_as_half(value.u)));
++    return result;
+ #else  // CUDA compiled by NVRTC
+ #if __CUDA_ARCH__ >= 700
+ #if defined(__clang__)  // CUDA compiled by Clang
+@@ -2254,6 +2287,10 @@ template <> inline CUDA_CALLABLE bfloat16 atomic_add(bfloat16* buf, bfloat16 val
+     bfloat16 old = buf[0];
+     buf[0] += value;
+     return old;
++#elif WP_ENABLE_MUSA
++    bfloat16 result;
++    result.u = __bfloat16_as_ushort(atomicAdd(reinterpret_cast<__mt_bfloat16*>(buf), __ushort_as_bfloat16(value.u)));
++    return result;
+ #elif __CUDA_ARCH__ >= 900
+     bfloat16 old;
+     asm volatile("atom.add.noftz.bf16 %0, [%1], %2;" : "=h"(old.u) : "l"(buf), "h"(value.u) : "memory");
+@@ -2314,7 +2351,14 @@ template <> inline CUDA_CALLABLE float64 atomic_add(float64* buf, float64 value)
+ template <typename T> inline CUDA_CALLABLE T atomic_min(T* address, T val)
+ {
+ #if defined(__CUDA_ARCH__)
+-    return atomicMin(address, val);
++#if WP_ENABLE_MUSA
++    if constexpr (__is_same(T, int64))
++        return atomicMin(reinterpret_cast<long long*>(address), static_cast<long long>(val));
++    else if constexpr (__is_same(T, uint64))
++        return atomicMin(reinterpret_cast<unsigned long long*>(address), static_cast<unsigned long long>(val));
++    else
++#endif
++        return atomicMin(address, val);
+ #else
+     T old = *address;
+     *address = min(old, val);
+@@ -2423,7 +2467,14 @@ template <> inline CUDA_CALLABLE bfloat16 atomic_min(bfloat16* buf, bfloat16 val
+ template <typename T> inline CUDA_CALLABLE T atomic_max(T* address, T val)
+ {
+ #if defined(__CUDA_ARCH__)
+-    return atomicMax(address, val);
++#if WP_ENABLE_MUSA
++    if constexpr (__is_same(T, int64))
++        return atomicMax(reinterpret_cast<long long*>(address), static_cast<long long>(val));
++    else if constexpr (__is_same(T, uint64))
++        return atomicMax(reinterpret_cast<unsigned long long*>(address), static_cast<unsigned long long>(val));
++    else
++#endif
++        return atomicMax(address, val);
+ #else
+     T old = *address;
+     *address = max(old, val);
+diff --git a/warp/native/bvh.cu b/warp/native/bvh.cu
+index 8a3883b..3edc135 100644
+--- a/warp/native/bvh.cu
++++ b/warp/native/bvh.cu
+@@ -11,8 +11,10 @@
+ #include <algorithm>
+ #include <vector>
+ 
++#if !WP_ENABLE_MUSA
+ #include <cuda.h>
+ #include <cuda_runtime_api.h>
++#endif
+ 
+ #define THRUST_IGNORE_CUB_VERSION_CHECK
+ #define REORDER_HOST_TREE
+@@ -461,22 +463,21 @@ __global__ void compute_total_bounds(
+ 
+     const int tid = blockStart + threadIdx.x;
+ 
+-    if (tid < num_items) {
+-        vec3 lower = item_lowers[tid];
+-        vec3 upper = item_uppers[tid];
++    // BlockReduce and its scratch barrier require every lane, including a
++    // partial final block. Only the first numValid values enter the reductions.
++    const vec3 lower = tid < num_items ? item_lowers[tid] : vec3(FLT_MAX);
++    const vec3 upper = tid < num_items ? item_uppers[tid] : vec3(-FLT_MAX);
+ 
+-        vec3 block_upper = BlockReduce(temp_storage).Reduce(upper, Vec3Max, numValid);
++    vec3 block_upper = BlockReduce(temp_storage).Reduce(upper, Vec3Max, numValid);
+ 
+-        // sync threads because second reduce uses same temp storage as first
+-        __syncthreads();
++    // sync threads because second reduce uses same temp storage as first
++    __syncthreads();
+ 
+-        vec3 block_lower = BlockReduce(temp_storage).Reduce(lower, Vec3Min, numValid);
++    vec3 block_lower = BlockReduce(temp_storage).Reduce(lower, Vec3Min, numValid);
+ 
+-        if (threadIdx.x == 0) {
+-            // write out block results, expanded by the radius
+-            atomic_max(total_upper, block_upper);
+-            atomic_min(total_lower, block_lower);
+-        }
++    if (threadIdx.x == 0) {
++        atomic_max(total_upper, block_upper);
++        atomic_min(total_lower, block_lower);
+     }
+ }
+ 
+diff --git a/warp/native/bvh_cubql.cu b/warp/native/bvh_cubql.cu
+index b94548e..1dd5608 100644
+--- a/warp/native/bvh_cubql.cu
++++ b/warp/native/bvh_cubql.cu
+@@ -18,8 +18,10 @@
+ #include <cstring>
+ #include <vector>
+ 
++#if !WP_ENABLE_MUSA
+ #include <cuda.h>
+ #include <cuda_runtime_api.h>
++#endif
+ 
+ #define THRUST_IGNORE_CUB_VERSION_CHECK
+ 
+diff --git a/warp/native/crt.h b/warp/native/crt.h
+index 60327e8..fd51256 100644
+--- a/warp/native/crt.h
++++ b/warp/native/crt.h
+@@ -5,6 +5,10 @@
+ 
+ #include "api.h"
+ 
++#if WP_ENABLE_MUSA
++#include "musa_compat.h"
++#endif
++
+ // This file declares a subset of the C runtime (CRT) functions and macros for
+ // use by compute kernel modules. There are three environments in which this
+ // file gets included:
+@@ -33,7 +37,7 @@ extern "C" WP_API int _wp_isinf(double);
+ 
+ #endif  // !__CUDA_ARCH__
+ 
+-#if !defined(WP_NO_CRT)
++#if !defined(WP_NO_CRT) || WP_ENABLE_MUSA
+ 
+ #include <assert.h>
+ #include <float.h>
+@@ -223,7 +227,7 @@ typedef unsigned long long uint64_t;
+ 
+ #if defined(__CUDACC__)
+ 
+-#if defined(__clang__)
++#if defined(__clang__) && !WP_ENABLE_MUSA
+ // When compiling CUDA with barebones Clang we need to define its builtins and runtime functions ourselves.
+ #include "cuda_crt.h"
+ #endif
+diff --git a/warp/native/cuBQL/builder/cuda.h b/warp/native/cuBQL/builder/cuda.h
+index 0b5fbe6..cc898b3 100644
+--- a/warp/native/cuBQL/builder/cuda.h
++++ b/warp/native/cuBQL/builder/cuda.h
+@@ -6,7 +6,9 @@
+ #ifdef __HIPCC__
+ # include <hip/hip_runtime.h>
+ #else
++# if !WP_ENABLE_MUSA
+ # include <cuda_runtime_api.h>
++# endif
+ #endif
+ # include "cuBQL/math/box.h"
+ # include <map>
+diff --git a/warp/native/cuBQL/bvh.h b/warp/native/cuBQL/bvh.h
+index 73fe0cd..254e84d 100644
+--- a/warp/native/cuBQL/bvh.h
++++ b/warp/native/cuBQL/bvh.h
+@@ -6,7 +6,7 @@
+ #include "cuBQL/math/common.h"
+ #include "cuBQL/math/vec.h"
+ #include "cuBQL/math/box.h"
+-#ifdef __CUDACC__
++#if defined(__CUDACC__) && !WP_ENABLE_MUSA
+ # include <cuda.h>
+ #endif
+ 
+diff --git a/warp/native/cuBQL/math/common.h b/warp/native/cuBQL/math/common.h
+index 710786e..0587e2e 100644
+--- a/warp/native/cuBQL/math/common.h
++++ b/warp/native/cuBQL/math/common.h
+@@ -28,7 +28,7 @@
+ #  include <hip/hip_runtime.h>
+ #  include <hip/driver_types.h>
+ #  include <hip/hip_runtime.h>
+-#elif defined(__CUDACC__)
++#elif defined(__CUDACC__) && !WP_ENABLE_MUSA
+ #  include <cuda_runtime.h>
+ #endif
+ 
+diff --git a/warp/native/cuBQL/math/math.h b/warp/native/cuBQL/math/math.h
+index 36b82c8..187a103 100644
+--- a/warp/native/cuBQL/math/math.h
++++ b/warp/native/cuBQL/math/math.h
+@@ -4,7 +4,7 @@
+ #pragma once
+ 
+ #include "cuBQL/math/common.h"
+-#ifdef __CUDACC__
++#if defined(__CUDACC__) && !WP_ENABLE_MUSA
+ #include <cuda/std/limits>
+ #endif
+ #include <limits>
+@@ -21,7 +21,7 @@ namespace cuBQL {
+   using std::max;
+ #endif
+ 
+-#ifdef __CUDA_ARCH__
++#if defined(__CUDA_ARCH__) && !WP_ENABLE_MUSA
+ # define CUBQL_INF ::cuda::std::numeric_limits<float>::infinity()
+ #else
+ # define CUBQL_INF std::numeric_limits<float>::infinity()
+diff --git a/warp/native/cuBQL/math/vec.h b/warp/native/cuBQL/math/vec.h
+index 11d7b37..a44fd0a 100644
+--- a/warp/native/cuBQL/math/vec.h
++++ b/warp/native/cuBQL/math/vec.h
+@@ -7,7 +7,7 @@
+ #include <type_traits>
+ #include <limits>
+ #include "constants.h"
+-#ifdef __CUDACC__
++#if defined(__CUDACC__) && !WP_ENABLE_MUSA
+ # include <cuda.h>
+ #endif
+ 
+diff --git a/warp/native/cuda_util.cpp b/warp/native/cuda_util.cpp
+index ea4b4a6..1b792d4 100644
+--- a/warp/native/cuda_util.cpp
++++ b/warp/native/cuda_util.cpp
+@@ -26,7 +26,7 @@
+ #define WP_CUDA_TOOLKIT_VERSION 12000
+ 
+ // check if the CUDA Toolkit is too old
+-#if CUDA_VERSION < WP_CUDA_TOOLKIT_VERSION
++#if !WP_ENABLE_MUSA && CUDA_VERSION < WP_CUDA_TOOLKIT_VERSION
+ #error Building Warp requires CUDA Toolkit version 12.0 or higher
+ #endif
+ 
+@@ -59,7 +59,9 @@ typedef CUresult(CUDAAPI* PFN_cuProfilerStop_v4000)(void);
+ #define PFN_cuGetProcAddress  PFN_cuGetProcAddress_v12000
+ #endif
+ 
++#if !WP_ENABLE_MUSA
+ static PFN_cuGetProcAddress_v12000 pfn_cuGetProcAddress;
++#endif
+ static PFN_cuDriverGetVersion_v2020 pfn_cuDriverGetVersion;
+ static PFN_cuGetErrorName_v6000 pfn_cuGetErrorName;
+ static PFN_cuGetErrorString_v6000 pfn_cuGetErrorString;
+@@ -108,7 +110,11 @@ static PFN_cuGraphAddNode_v12030 pfn_cuGraphAddNode;
+ #endif
+ static PFN_cuGraphNodeGetDependentNodes_v10000 pfn_cuGraphNodeGetDependentNodes;
+ static PFN_cuGraphNodeGetType_v10000 pfn_cuGraphNodeGetType;
++#if WP_ENABLE_MUSA
++static decltype(&muModuleLoadData) pfn_cuModuleLoadData;
++#else
+ static PFN_cuModuleLoadDataEx_v2010 pfn_cuModuleLoadDataEx;
++#endif
+ static PFN_cuModuleUnload_v2000 pfn_cuModuleUnload;
+ static PFN_cuModuleGetFunction_v2000 pfn_cuModuleGetFunction;
+ static PFN_cuLaunchKernel_v4000 pfn_cuLaunchKernel;
+@@ -151,6 +157,33 @@ static PFN_cuMipmappedArrayCreate_v5000 pfn_cuMipmappedArrayCreate;
+ static PFN_cuMipmappedArrayDestroy_v5000 pfn_cuMipmappedArrayDestroy;
+ static PFN_cuMipmappedArrayGetLevel_v5000 pfn_cuMipmappedArrayGetLevel;
+ 
++#if WP_ENABLE_MUSA
++static decltype(&muGraphMemAllocNodeGetParams) pfn_cuGraphMemAllocNodeGetParams;
++static decltype(&muGraphMemFreeNodeGetParams) pfn_cuGraphMemFreeNodeGetParams;
++
++musaError_t cudaGraphMemAllocNodeGetParams(CUgraphNode node, cudaMemAllocNodeParams* params)
++{
++    MUSA_MEM_ALLOC_NODE_PARAMS driver_params = {};
++    MUresult result = pfn_cuGraphMemAllocNodeGetParams ? pfn_cuGraphMemAllocNodeGetParams(node, &driver_params)
++                                                       : MUSA_ERROR_NOT_SUPPORTED;
++    if (result == MUSA_SUCCESS) {
++        params->bytesize = driver_params.bytesize;
++        params->dptr = reinterpret_cast<void*>(driver_params.dptr);
++    }
++    return static_cast<musaError_t>(result);
++}
++
++musaError_t cudaGraphMemFreeNodeGetParams(CUgraphNode node, void** ptr)
++{
++    MUdeviceptr driver_ptr = 0;
++    MUresult result = pfn_cuGraphMemFreeNodeGetParams ? pfn_cuGraphMemFreeNodeGetParams(node, &driver_ptr)
++                                                      : MUSA_ERROR_NOT_SUPPORTED;
++    if (result == MUSA_SUCCESS)
++        *ptr = reinterpret_cast<void*>(driver_ptr);
++    return static_cast<musaError_t>(result);
++}
++#endif
++
+ static bool cuda_driver_initialized = false;
+ 
+ bool ContextGuard::always_restore = false;
+@@ -158,6 +191,14 @@ bool ContextGuard::always_restore = false;
+ CudaTimingState* g_cuda_timing_state = NULL;
+ 
+ 
++#if WP_ENABLE_MUSA
++#define WP_STRINGIFY_IMPL(symbol) #symbol
++#define WP_STRINGIFY(symbol) WP_STRINGIFY_IMPL(symbol)
++#define WP_LOAD_DRIVER(symbol, version) \
++    (pfn_cu##symbol = reinterpret_cast<decltype(pfn_cu##symbol)>(dlsym(driver, WP_STRINGIFY(mu##symbol))))
++#else
++#define WP_LOAD_DRIVER(symbol, version) get_driver_entry_point("cu" #symbol, version, &(void*&)pfn_cu##symbol)
++
+ static inline int get_major(int version) { return version / 1000; }
+ 
+ static inline int get_minor(int version) { return (version % 1000) / 10; }
+@@ -183,8 +224,18 @@ static bool get_driver_entry_point(const char* name, int version, void** pfn)
+     return true;
+ }
+ 
++#endif  // WP_ENABLE_MUSA
++
+ bool init_cuda_driver()
+ {
++#if WP_ENABLE_MUSA
++    static void* driver = dlopen("libmusa.so", RTLD_NOW | RTLD_LOCAL);
++    if (!driver) {
++        fprintf(stderr, "Warp MUSA warning: Could not load libmusa.so: %s\n", dlerror());
++        return false;
++    }
++    WP_LOAD_DRIVER(DriverGetVersion, 2020);
++#else
+ #if defined(_WIN32)
+     static HMODULE hCudaDriver = LoadLibraryA("nvcuda.dll");
+     if (hCudaDriver == NULL) {
+@@ -219,8 +270,7 @@ bool init_cuda_driver()
+ 
+     // check the CUDA driver version and report an error if it's too low
+     int driver_version = 0;
+-    if (get_driver_entry_point("cuDriverGetVersion", 2020, &(void*&)pfn_cuDriverGetVersion)
+-        && check_cu(pfn_cuDriverGetVersion(&driver_version))) {
++    if (WP_LOAD_DRIVER(DriverGetVersion, 2020) && check_cu(pfn_cuDriverGetVersion(&driver_version))) {
+         if (driver_version < WP_CUDA_DRIVER_VERSION) {
+             fprintf(
+                 stderr,
+@@ -235,103 +285,127 @@ bool init_cuda_driver()
+         fprintf(stderr, "Warp CUDA warning: Unable to determine CUDA driver version\n");
+     }
+ 
++#endif  // WP_ENABLE_MUSA
++
+     // initialize driver entry points
+-    get_driver_entry_point("cuGetErrorString", 6000, &(void*&)pfn_cuGetErrorString);
+-    get_driver_entry_point("cuGetErrorName", 6000, &(void*&)pfn_cuGetErrorName);
+-    get_driver_entry_point("cuInit", 2000, &(void*&)pfn_cuInit);
+-    get_driver_entry_point("cuDeviceGet", 2000, &(void*&)pfn_cuDeviceGet);
+-    get_driver_entry_point("cuDeviceGetCount", 2000, &(void*&)pfn_cuDeviceGetCount);
+-    get_driver_entry_point("cuDeviceGetName", 2000, &(void*&)pfn_cuDeviceGetName);
+-    get_driver_entry_point("cuDeviceGetAttribute", 2000, &(void*&)pfn_cuDeviceGetAttribute);
+-    get_driver_entry_point("cuDeviceGetUuid", 11040, &(void*&)pfn_cuDeviceGetUuid);
+-    get_driver_entry_point("cuDevicePrimaryCtxRetain", 7000, &(void*&)pfn_cuDevicePrimaryCtxRetain);
+-    get_driver_entry_point("cuDevicePrimaryCtxRelease", 11000, &(void*&)pfn_cuDevicePrimaryCtxRelease);
+-    get_driver_entry_point("cuDeviceCanAccessPeer", 4000, &(void*&)pfn_cuDeviceCanAccessPeer);
+-    get_driver_entry_point("cuMemGetInfo", 3020, &(void*&)pfn_cuMemGetInfo);
++    WP_LOAD_DRIVER(GetErrorString, 6000);
++    WP_LOAD_DRIVER(GetErrorName, 6000);
++    WP_LOAD_DRIVER(Init, 2000);
++    WP_LOAD_DRIVER(DeviceGet, 2000);
++    WP_LOAD_DRIVER(DeviceGetCount, 2000);
++    WP_LOAD_DRIVER(DeviceGetName, 2000);
++    WP_LOAD_DRIVER(DeviceGetAttribute, 2000);
++#if WP_ENABLE_MUSA
++    pfn_cuDeviceGetUuid = reinterpret_cast<decltype(pfn_cuDeviceGetUuid)>(dlsym(driver, "muDeviceGetUuid_v2"));
++#else
++    WP_LOAD_DRIVER(DeviceGetUuid, 11040);
++#endif
++    WP_LOAD_DRIVER(DevicePrimaryCtxRetain, 7000);
++    WP_LOAD_DRIVER(DevicePrimaryCtxRelease, 11000);
++    WP_LOAD_DRIVER(DeviceCanAccessPeer, 4000);
++    WP_LOAD_DRIVER(MemGetInfo, 3020);
+ #if CUDA_VERSION >= 12080
+     if (driver_version >= 12080)
+-        get_driver_entry_point("cuMemcpyBatchAsync", 12080, &(void*&)pfn_cuMemcpyBatchAsync);
++        WP_LOAD_DRIVER(MemcpyBatchAsync, 12080);
+ #endif
+-    get_driver_entry_point("cuCtxSetCurrent", 4000, &(void*&)pfn_cuCtxSetCurrent);
+-    get_driver_entry_point("cuCtxGetCurrent", 4000, &(void*&)pfn_cuCtxGetCurrent);
+-    get_driver_entry_point("cuCtxPushCurrent", 4000, &(void*&)pfn_cuCtxPushCurrent);
+-    get_driver_entry_point("cuCtxPopCurrent", 4000, &(void*&)pfn_cuCtxPopCurrent);
+-    get_driver_entry_point("cuCtxSynchronize", 2000, &(void*&)pfn_cuCtxSynchronize);
+-    get_driver_entry_point("cuCtxGetDevice", 2000, &(void*&)pfn_cuCtxGetDevice);
+-    get_driver_entry_point("cuCtxCreate", 3020, &(void*&)pfn_cuCtxCreate);
+-    get_driver_entry_point("cuCtxDestroy", 4000, &(void*&)pfn_cuCtxDestroy);
+-    get_driver_entry_point("cuCtxEnablePeerAccess", 4000, &(void*&)pfn_cuCtxEnablePeerAccess);
+-    get_driver_entry_point("cuCtxDisablePeerAccess", 4000, &(void*&)pfn_cuCtxDisablePeerAccess);
+-    get_driver_entry_point("cuStreamCreate", 2000, &(void*&)pfn_cuStreamCreate);
+-    get_driver_entry_point("cuStreamDestroy", 4000, &(void*&)pfn_cuStreamDestroy);
+-    get_driver_entry_point("cuStreamQuery", 2000, &(void*&)pfn_cuStreamQuery);
+-    get_driver_entry_point("cuStreamSynchronize", 2000, &(void*&)pfn_cuStreamSynchronize);
+-    get_driver_entry_point("cuStreamWaitEvent", 3020, &(void*&)pfn_cuStreamWaitEvent);
+-    get_driver_entry_point("cuStreamGetCtx", 9020, &(void*&)pfn_cuStreamGetCtx);
+-    get_driver_entry_point("cuStreamGetCaptureInfo", 11030, &(void*&)pfn_cuStreamGetCaptureInfo);
+-    get_driver_entry_point("cuStreamUpdateCaptureDependencies", 11030, &(void*&)pfn_cuStreamUpdateCaptureDependencies);
+-    get_driver_entry_point("cuStreamCreateWithPriority", 5050, &(void*&)pfn_cuStreamCreateWithPriority);
+-    get_driver_entry_point("cuStreamGetPriority", 5050, &(void*&)pfn_cuStreamGetPriority);
+-    get_driver_entry_point("cuEventCreate", 2000, &(void*&)pfn_cuEventCreate);
+-    get_driver_entry_point("cuEventDestroy", 4000, &(void*&)pfn_cuEventDestroy);
+-    get_driver_entry_point("cuEventQuery", 2000, &(void*&)pfn_cuEventQuery);
+-    get_driver_entry_point("cuEventRecord", 2000, &(void*&)pfn_cuEventRecord);
+-    get_driver_entry_point("cuEventRecordWithFlags", 11010, &(void*&)pfn_cuEventRecordWithFlags);
+-    get_driver_entry_point("cuEventSynchronize", 2000, &(void*&)pfn_cuEventSynchronize);
++    WP_LOAD_DRIVER(CtxSetCurrent, 4000);
++    WP_LOAD_DRIVER(CtxGetCurrent, 4000);
++    WP_LOAD_DRIVER(CtxPushCurrent, 4000);
++    WP_LOAD_DRIVER(CtxPopCurrent, 4000);
++    WP_LOAD_DRIVER(CtxSynchronize, 2000);
++    WP_LOAD_DRIVER(CtxGetDevice, 2000);
++    WP_LOAD_DRIVER(CtxCreate, 3020);
++    WP_LOAD_DRIVER(CtxDestroy, 4000);
++    WP_LOAD_DRIVER(CtxEnablePeerAccess, 4000);
++    WP_LOAD_DRIVER(CtxDisablePeerAccess, 4000);
++    WP_LOAD_DRIVER(StreamCreate, 2000);
++    WP_LOAD_DRIVER(StreamDestroy, 4000);
++    WP_LOAD_DRIVER(StreamQuery, 2000);
++    WP_LOAD_DRIVER(StreamSynchronize, 2000);
++    WP_LOAD_DRIVER(StreamWaitEvent, 3020);
++    WP_LOAD_DRIVER(StreamGetCtx, 9020);
++    WP_LOAD_DRIVER(StreamGetCaptureInfo, 11030);
++    WP_LOAD_DRIVER(StreamUpdateCaptureDependencies, 11030);
++    WP_LOAD_DRIVER(StreamCreateWithPriority, 5050);
++    WP_LOAD_DRIVER(StreamGetPriority, 5050);
++    WP_LOAD_DRIVER(EventCreate, 2000);
++    WP_LOAD_DRIVER(EventDestroy, 4000);
++    WP_LOAD_DRIVER(EventQuery, 2000);
++    WP_LOAD_DRIVER(EventRecord, 2000);
++    WP_LOAD_DRIVER(EventRecordWithFlags, 11010);
++    WP_LOAD_DRIVER(EventSynchronize, 2000);
+ #if CUDA_VERSION >= 12030
+     if (driver_version >= 12030)
+-        get_driver_entry_point("cuGraphAddNode", 12030, &(void*&)pfn_cuGraphAddNode);
++        WP_LOAD_DRIVER(GraphAddNode, 12030);
++#endif
++    WP_LOAD_DRIVER(GraphNodeGetDependentNodes, 10000);
++    WP_LOAD_DRIVER(GraphNodeGetType, 10000);
++#if WP_ENABLE_MUSA
++    WP_LOAD_DRIVER(ModuleLoadData, 2000);
++#else
++    WP_LOAD_DRIVER(ModuleLoadDataEx, 2010);
++#endif
++    WP_LOAD_DRIVER(ModuleUnload, 2000);
++    WP_LOAD_DRIVER(ModuleGetFunction, 2000);
++    WP_LOAD_DRIVER(LaunchKernel, 4000);
++    WP_LOAD_DRIVER(OccupancyMaxPotentialBlockSize, 6050);
++    WP_LOAD_DRIVER(OccupancyMaxActiveClusters, 11070);
++    WP_LOAD_DRIVER(MemcpyPeerAsync, 4000);
++    WP_LOAD_DRIVER(PointerGetAttribute, 4000);
++    WP_LOAD_DRIVER(GraphicsMapResources, 3000);
++    WP_LOAD_DRIVER(GraphicsUnmapResources, 3000);
++    WP_LOAD_DRIVER(GraphicsResourceGetMappedPointer, 3020);
++    WP_LOAD_DRIVER(GraphicsGLRegisterBuffer, 3000);
++    WP_LOAD_DRIVER(GraphicsGLRegisterImage, 3000);
++    WP_LOAD_DRIVER(GraphicsSubResourceGetMappedArray, 3000);
++    WP_LOAD_DRIVER(GraphicsUnregisterResource, 3000);
++    WP_LOAD_DRIVER(ModuleGetGlobal, 3020);
++    WP_LOAD_DRIVER(FuncSetAttribute, 9000);
++    WP_LOAD_DRIVER(FuncGetAttribute, 2020);
++    WP_LOAD_DRIVER(IpcGetEventHandle, 4010);
++    WP_LOAD_DRIVER(IpcOpenEventHandle, 4010);
++    WP_LOAD_DRIVER(IpcGetMemHandle, 4010);
++    WP_LOAD_DRIVER(IpcOpenMemHandle, 11000);
++    WP_LOAD_DRIVER(IpcCloseMemHandle, 4010);
++
++#if WP_ENABLE_MUSA
++    pfn_cuGraphMemAllocNodeGetParams
++        = reinterpret_cast<decltype(pfn_cuGraphMemAllocNodeGetParams)>(dlsym(driver, "muGraphMemAllocNodeGetParams"));
++    pfn_cuGraphMemFreeNodeGetParams
++        = reinterpret_cast<decltype(pfn_cuGraphMemFreeNodeGetParams)>(dlsym(driver, "muGraphMemFreeNodeGetParams"));
+ #endif
+-    get_driver_entry_point("cuGraphNodeGetDependentNodes", 10000, &(void*&)pfn_cuGraphNodeGetDependentNodes);
+-    get_driver_entry_point("cuGraphNodeGetType", 10000, &(void*&)pfn_cuGraphNodeGetType);
+-    get_driver_entry_point("cuModuleLoadDataEx", 2010, &(void*&)pfn_cuModuleLoadDataEx);
+-    get_driver_entry_point("cuModuleUnload", 2000, &(void*&)pfn_cuModuleUnload);
+-    get_driver_entry_point("cuModuleGetFunction", 2000, &(void*&)pfn_cuModuleGetFunction);
+-    get_driver_entry_point("cuLaunchKernel", 4000, &(void*&)pfn_cuLaunchKernel);
+-    get_driver_entry_point("cuOccupancyMaxPotentialBlockSize", 6050, &(void*&)pfn_cuOccupancyMaxPotentialBlockSize);
+-    get_driver_entry_point("cuOccupancyMaxActiveClusters", 11070, &(void*&)pfn_cuOccupancyMaxActiveClusters);
+-    get_driver_entry_point("cuMemcpyPeerAsync", 4000, &(void*&)pfn_cuMemcpyPeerAsync);
+-    get_driver_entry_point("cuPointerGetAttribute", 4000, &(void*&)pfn_cuPointerGetAttribute);
+-    get_driver_entry_point("cuGraphicsMapResources", 3000, &(void*&)pfn_cuGraphicsMapResources);
+-    get_driver_entry_point("cuGraphicsUnmapResources", 3000, &(void*&)pfn_cuGraphicsUnmapResources);
+-    get_driver_entry_point("cuGraphicsResourceGetMappedPointer", 3020, &(void*&)pfn_cuGraphicsResourceGetMappedPointer);
+-    get_driver_entry_point("cuGraphicsGLRegisterBuffer", 3000, &(void*&)pfn_cuGraphicsGLRegisterBuffer);
+-    get_driver_entry_point("cuGraphicsGLRegisterImage", 3000, &(void*&)pfn_cuGraphicsGLRegisterImage);
+-    get_driver_entry_point(
+-        "cuGraphicsSubResourceGetMappedArray", 3000, &(void*&)pfn_cuGraphicsSubResourceGetMappedArray
+-    );
+-    get_driver_entry_point("cuGraphicsUnregisterResource", 3000, &(void*&)pfn_cuGraphicsUnregisterResource);
+-    get_driver_entry_point("cuModuleGetGlobal", 3020, &(void*&)pfn_cuModuleGetGlobal);
+-    get_driver_entry_point("cuFuncSetAttribute", 9000, &(void*&)pfn_cuFuncSetAttribute);
+-    get_driver_entry_point("cuFuncGetAttribute", 2020, &(void*&)pfn_cuFuncGetAttribute);
+-    get_driver_entry_point("cuIpcGetEventHandle", 4010, &(void*&)pfn_cuIpcGetEventHandle);
+-    get_driver_entry_point("cuIpcOpenEventHandle", 4010, &(void*&)pfn_cuIpcOpenEventHandle);
+-    get_driver_entry_point("cuIpcGetMemHandle", 4010, &(void*&)pfn_cuIpcGetMemHandle);
+-    get_driver_entry_point("cuIpcOpenMemHandle", 11000, &(void*&)pfn_cuIpcOpenMemHandle);
+-    get_driver_entry_point("cuIpcCloseMemHandle", 4010, &(void*&)pfn_cuIpcCloseMemHandle);
+ 
+     // Profiler control functions
+-    get_driver_entry_point("cuProfilerStart", 4000, &(void*&)pfn_cuProfilerStart);
+-    get_driver_entry_point("cuProfilerStop", 4000, &(void*&)pfn_cuProfilerStop);
++    WP_LOAD_DRIVER(ProfilerStart, 4000);
++    WP_LOAD_DRIVER(ProfilerStop, 4000);
+ 
+     // Texture functions
+-    get_driver_entry_point("cuArrayCreate", 3020, &(void*&)pfn_cuArrayCreate);
+-    get_driver_entry_point("cuArrayDestroy", 2000, &(void*&)pfn_cuArrayDestroy);
+-    get_driver_entry_point("cuArray3DCreate", 3020, &(void*&)pfn_cuArray3DCreate);
+-    get_driver_entry_point("cuArray3DGetDescriptor", 3020, &(void*&)pfn_cuArray3DGetDescriptor);
+-    get_driver_entry_point("cuMemcpy2D", 3020, &(void*&)pfn_cuMemcpy2D);
+-    get_driver_entry_point("cuMemcpy2DAsync", 3020, &(void*&)pfn_cuMemcpy2DAsync);
+-    get_driver_entry_point("cuMemcpy3D", 3020, &(void*&)pfn_cuMemcpy3D);
+-    get_driver_entry_point("cuMemcpy3DAsync", 3020, &(void*&)pfn_cuMemcpy3DAsync);
+-    get_driver_entry_point("cuTexObjectCreate", 5000, &(void*&)pfn_cuTexObjectCreate);
+-    get_driver_entry_point("cuTexObjectDestroy", 5000, &(void*&)pfn_cuTexObjectDestroy);
+-    get_driver_entry_point("cuMipmappedArrayCreate", 5000, &(void*&)pfn_cuMipmappedArrayCreate);
+-    get_driver_entry_point("cuMipmappedArrayDestroy", 5000, &(void*&)pfn_cuMipmappedArrayDestroy);
+-    get_driver_entry_point("cuMipmappedArrayGetLevel", 5000, &(void*&)pfn_cuMipmappedArrayGetLevel);
++    WP_LOAD_DRIVER(ArrayCreate, 3020);
++    WP_LOAD_DRIVER(ArrayDestroy, 2000);
++    WP_LOAD_DRIVER(Array3DCreate, 3020);
++    WP_LOAD_DRIVER(Array3DGetDescriptor, 3020);
++    WP_LOAD_DRIVER(Memcpy2D, 3020);
++    WP_LOAD_DRIVER(Memcpy2DAsync, 3020);
++    WP_LOAD_DRIVER(Memcpy3D, 3020);
++    WP_LOAD_DRIVER(Memcpy3DAsync, 3020);
++    WP_LOAD_DRIVER(TexObjectCreate, 5000);
++    WP_LOAD_DRIVER(TexObjectDestroy, 5000);
++    WP_LOAD_DRIVER(MipmappedArrayCreate, 5000);
++    WP_LOAD_DRIVER(MipmappedArrayDestroy, 5000);
++    WP_LOAD_DRIVER(MipmappedArrayGetLevel, 5000);
+ 
+     if (pfn_cuInit)
+         cuda_driver_initialized = check_cu(pfn_cuInit(0));
+ 
++#if WP_ENABLE_MUSA
++    // Initialize the runtime's primary context before Warp switches driver
++    // contexts. MUSA 5.2 otherwise rejects a later PyTorch runtime initialization.
++    int device_count = 0;
++    if (cuda_driver_initialized && pfn_cuDeviceGetCount && pfn_cuDeviceGetCount(&device_count) == MUSA_SUCCESS
++        && device_count > 0)
++        cuda_driver_initialized = check_cuda(cudaFree(nullptr));
++#endif
++
+     return cuda_driver_initialized;
+ }
+ 
+@@ -854,8 +928,14 @@ CUresult cuModuleLoadDataEx_f(
+     CUmodule* module, const void* image, unsigned int numOptions, CUjit_option* options, void** optionValues
+ )
+ {
++#if WP_ENABLE_MUSA
++    if (numOptions)
++        return MUSA_ERROR_NOT_SUPPORTED;
++    return pfn_cuModuleLoadData ? pfn_cuModuleLoadData(module, image) : DRIVER_ENTRY_POINT_ERROR;
++#else
+     return pfn_cuModuleLoadDataEx ? pfn_cuModuleLoadDataEx(module, image, numOptions, options, optionValues)
+                                   : DRIVER_ENTRY_POINT_ERROR;
++#endif
+ }
+ 
+ CUresult cuModuleUnload_f(CUmodule hmod)
+diff --git a/warp/native/cuda_util.h b/warp/native/cuda_util.h
+index a0f0d19..807b368 100644
+--- a/warp/native/cuda_util.h
++++ b/warp/native/cuda_util.h
+@@ -10,8 +10,10 @@
+ #include <atomic>
+ #include <vector>
+ 
++#if !WP_ENABLE_MUSA
+ #include <cudaTypedefs.h>
+ #include <cuda_runtime_api.h>
++#endif
+ #include <stdio.h>
+ 
+ #define check_cuda(code) (check_cuda_result(code, __FUNCTION__, __FILE__, __LINE__))
+diff --git a/warp/native/deterministic.h b/warp/native/deterministic.h
+index de9e71b..d881178 100644
+--- a/warp/native/deterministic.h
++++ b/warp/native/deterministic.h
+@@ -280,7 +280,7 @@ inline CUDA_CALLABLE bool is_counter_store_target(det_ctx& ctx, const void* ptr)
+ inline CUDA_CALLABLE bool is_global_store_target(const void* ptr)
+ {
+ #ifdef __CUDA_ARCH__
+-#if defined(__clang__)
++#if defined(__clang__) && !WP_ENABLE_MUSA
+     uint64_t addr = reinterpret_cast<uint64_t>(ptr);
+     unsigned int result = 0;
+     asm volatile("{ .reg .pred p; isspacep.global p, %1; selp.u32 %0, 1, 0, p; }" : "=r"(result) : "l"(addr));
+diff --git a/warp/native/musa_compat.h b/warp/native/musa_compat.h
+new file mode 100644
+index 0000000..84bbf0e
+--- /dev/null
++++ b/warp/native/musa_compat.h
+@@ -0,0 +1,372 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++#pragma once
++
++#if WP_ENABLE_MUSA
++
++#if defined(__MUSACC__)
++#include <musa_bf16.h>
++#include <musa_fp16.h>
++#define __CUDACC__ 1
++#if defined(__MUSA_ARCH__)
++#define __CUDA_ARCH__ __MUSA_ARCH__
++#endif
++#endif
++
++#if !defined(WP_NO_CRT)
++#include <mtrtc.h>
++#include <musaTypedefs.h>
++#include <musa_runtime.h>
++
++// CUDA-specific feature gates must remain off when building against MUSA.
++#define CUDA_VERSION 0
++
++#define CUDA MUSA
++#define CUDAAPI MUSAAPI
++#define CUDART_CB MUSART_CB
++#define CUDART_VERSION MUSART_VERSION
++#define CUDA_ARRAY3D_DESCRIPTOR MUSA_ARRAY3D_DESCRIPTOR
++#define CUDA_ARRAY3D_SURFACE_LDST MUSA_ARRAY3D_SURFACE_LDST
++#define CUDA_ARRAY_DESCRIPTOR MUSA_ARRAY_DESCRIPTOR
++#define CUDA_ERROR_INVALID_HANDLE MUSA_ERROR_INVALID_HANDLE
++#define CUDA_ERROR_INVALID_VALUE MUSA_ERROR_INVALID_VALUE
++#define CUDA_ERROR_NOT_READY MUSA_ERROR_NOT_READY
++#define CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED MUSA_ERROR_PEER_ACCESS_ALREADY_ENABLED
++#define CUDA_ERROR_PEER_ACCESS_NOT_ENABLED MUSA_ERROR_PEER_ACCESS_NOT_ENABLED
++#define CUDA_ERROR_STREAM_CAPTURE_IMPLICIT MUSA_ERROR_STREAM_CAPTURE_IMPLICIT
++#define CUDA_ERROR_UNKNOWN MUSA_ERROR_UNKNOWN
++#define CUDA_MEMCPY2D MUSA_MEMCPY2D
++#define CUDA_MEMCPY3D MUSA_MEMCPY3D
++#define CUDA_RESOURCE_DESC MUSA_RESOURCE_DESC
++#define CUDA_RESOURCE_VIEW_DESC MUSA_RESOURCE_VIEW_DESC
++#define CUDA_SUCCESS MUSA_SUCCESS
++#define CUDA_TEXTURE_DESC MUSA_TEXTURE_DESC
++#define CU_AD_FORMAT_FLOAT MU_AD_FORMAT_FLOAT
++#define CU_AD_FORMAT_HALF MU_AD_FORMAT_HALF
++#define CU_AD_FORMAT_SIGNED_INT16 MU_AD_FORMAT_SIGNED_INT16
++#define CU_AD_FORMAT_SIGNED_INT32 MU_AD_FORMAT_SIGNED_INT32
++#define CU_AD_FORMAT_SIGNED_INT8 MU_AD_FORMAT_SIGNED_INT8
++#define CU_AD_FORMAT_UNSIGNED_INT16 MU_AD_FORMAT_UNSIGNED_INT16
++#define CU_AD_FORMAT_UNSIGNED_INT32 MU_AD_FORMAT_UNSIGNED_INT32
++#define CU_AD_FORMAT_UNSIGNED_INT8 MU_AD_FORMAT_UNSIGNED_INT8
++#define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR MU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
++#define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR MU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR
++#define CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS MU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS
++#define CU_DEVICE_ATTRIBUTE_DIRECT_MANAGED_MEM_ACCESS_FROM_HOST MU_DEVICE_ATTRIBUTE_DIRECT_MANAGED_MEM_ACCESS_FROM_HOST
++#define CU_DEVICE_ATTRIBUTE_HOST_NATIVE_ATOMIC_SUPPORTED MU_DEVICE_ATTRIBUTE_HOST_NATIVE_ATOMIC_SUPPORTED
++#define CU_DEVICE_ATTRIBUTE_INTEGRATED MU_DEVICE_ATTRIBUTE_INTEGRATED
++#define CU_DEVICE_ATTRIBUTE_IPC_EVENT_SUPPORTED MU_DEVICE_ATTRIBUTE_IPC_EVENT_SUPPORTED
++#define CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY MU_DEVICE_ATTRIBUTE_MANAGED_MEMORY
++#define CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN MU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTION
++#define CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED MU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED
++#define CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT MU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
++#define CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS MU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS
++#define CU_DEVICE_ATTRIBUTE_PCI_BUS_ID MU_DEVICE_ATTRIBUTE_PCI_BUS_ID
++#define CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID MU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID
++#define CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID MU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID
++#define CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING MU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING
++#define CU_EVENT_DEFAULT MU_EVENT_DEFAULT
++#define CU_EVENT_DISABLE_TIMING MU_EVENT_DISABLE_TIMING
++#define CU_EVENT_RECORD_DEFAULT MU_EVENT_RECORD_DEFAULT
++#define CU_EVENT_RECORD_EXTERNAL MU_EVENT_RECORD_EXTERNAL
++#define CU_EVENT_WAIT_DEFAULT MU_EVENT_WAIT_DEFAULT
++#define CU_EVENT_WAIT_EXTERNAL MU_EVENT_WAIT_EXTERNAL
++#define CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES MU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
++#define CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES MU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
++#define CU_FUNC_ATTRIBUTE_NUM_REGS MU_FUNC_ATTRIBUTE_NUM_REGS
++#define CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES MU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES
++#define CU_GET_PROC_ADDRESS_DEFAULT MU_GET_PROC_ADDRESS_DEFAULT
++#define CU_GRAPH_COND_TYPE_IF MU_GRAPH_COND_TYPE_IF
++#define CU_GRAPH_COND_TYPE_WHILE MU_GRAPH_COND_TYPE_WHILE
++#define CU_GRAPH_NODE_TYPE_BATCH_MEM_OP MU_GRAPH_NODE_TYPE_BATCH_MEM_OP
++#define CU_GRAPH_NODE_TYPE_CONDITIONAL MU_GRAPH_NODE_TYPE_CONDITIONAL
++#define CU_GRAPH_NODE_TYPE_EMPTY MU_GRAPH_NODE_TYPE_EMPTY
++#define CU_GRAPH_NODE_TYPE_EVENT_RECORD MU_GRAPH_NODE_TYPE_EVENT_RECORD
++#define CU_GRAPH_NODE_TYPE_EXT_SEMAS_SIGNAL MU_GRAPH_NODE_TYPE_EXT_SEMAS_SIGNAL
++#define CU_GRAPH_NODE_TYPE_EXT_SEMAS_WAIT MU_GRAPH_NODE_TYPE_EXT_SEMAS_WAIT
++#define CU_GRAPH_NODE_TYPE_GRAPH MU_GRAPH_NODE_TYPE_GRAPH
++#define CU_GRAPH_NODE_TYPE_HOST MU_GRAPH_NODE_TYPE_HOST
++#define CU_GRAPH_NODE_TYPE_KERNEL MU_GRAPH_NODE_TYPE_KERNEL
++#define CU_GRAPH_NODE_TYPE_MEMCPY MU_GRAPH_NODE_TYPE_MEMCPY
++#define CU_GRAPH_NODE_TYPE_MEMSET MU_GRAPH_NODE_TYPE_MEMSET
++#define CU_GRAPH_NODE_TYPE_MEM_ALLOC MU_GRAPH_NODE_TYPE_MEM_ALLOC
++#define CU_GRAPH_NODE_TYPE_MEM_FREE MU_GRAPH_NODE_TYPE_MEM_FREE
++#define CU_GRAPH_NODE_TYPE_WAIT_EVENT MU_GRAPH_NODE_TYPE_WAIT_EVENT
++#define CU_IPC_HANDLE_SIZE MU_IPC_HANDLE_SIZE
++#define CU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS MU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS
++#define CU_JIT_ERROR_LOG_BUFFER MU_JIT_ERROR_LOG_BUFFER
++#define CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES MU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES
++#define CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION MU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
++#define CU_MEMCPY_SRC_ACCESS_ORDER_STREAM MU_MEMCPY_SRC_ACCESS_ORDER_STREAM
++#define CU_MEMORYTYPE_ARRAY MU_MEMORYTYPE_ARRAY
++#define CU_MEMORYTYPE_DEVICE MU_MEMORYTYPE_DEVICE
++#define CU_MEMORYTYPE_HOST MU_MEMORYTYPE_HOST
++#define CU_POINTER_ATTRIBUTE_IS_MANAGED MU_POINTER_ATTRIBUTE_IS_MANAGED
++#define CU_POINTER_ATTRIBUTE_MEMORY_TYPE MU_POINTER_ATTRIBUTE_MEMORY_TYPE
++#define CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE MU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE
++#define CU_RESOURCE_TYPE_ARRAY MU_RESOURCE_TYPE_ARRAY
++#define CU_RESOURCE_TYPE_MIPMAPPED_ARRAY MU_RESOURCE_TYPE_MIPMAPPED_ARRAY
++#define CU_STREAM_ADD_CAPTURE_DEPENDENCIES MU_STREAM_ADD_CAPTURE_DEPENDENCIES
++#define CU_STREAM_CAPTURE_STATUS_ACTIVE MU_STREAM_CAPTURE_STATUS_ACTIVE
++#define CU_STREAM_CAPTURE_STATUS_NONE MU_STREAM_CAPTURE_STATUS_NONE
++#define CU_STREAM_DEFAULT MU_STREAM_DEFAULT
++#define CU_STREAM_LEGACY MU_STREAM_LEGACY
++#define CU_STREAM_NON_BLOCKING MU_STREAM_NON_BLOCKING
++#define CU_STREAM_SET_CAPTURE_DEPENDENCIES MU_STREAM_SET_CAPTURE_DEPENDENCIES
++#define CU_TRSF_NORMALIZED_COORDINATES MU_TRSF_NORMALIZED_COORDINATES
++#define CU_TR_ADDRESS_MODE_BORDER MU_TR_ADDRESS_MODE_BORDER
++#define CU_TR_ADDRESS_MODE_CLAMP MU_TR_ADDRESS_MODE_CLAMP
++#define CU_TR_ADDRESS_MODE_MIRROR MU_TR_ADDRESS_MODE_MIRROR
++#define CU_TR_ADDRESS_MODE_WRAP MU_TR_ADDRESS_MODE_WRAP
++#define CU_TR_FILTER_MODE_LINEAR MU_TR_FILTER_MODE_LINEAR
++#define CU_TR_FILTER_MODE_POINT MU_TR_FILTER_MODE_POINT
++#define CUaddress_mode MUaddress_mode
++#define CUarray MUarray
++#define CUarray_format MUarray_format
++#define CUcontext MUcontext
++#define CUctx_st MUctx_st
++#define CUdevice MUdevice
++#define CUdevice_attribute MUdevice_attribute
++#define CUdeviceptr MUdeviceptr
++#define CUevent MUevent
++#define CUfunction MUfunction
++#define CUfunction_attribute MUfunction_attribute
++#define CUgraph MUgraph
++#define CUgraphEdgeData MUgraphEdgeData
++#define CUgraphExec MUgraphExec
++#define CUgraphNode MUgraphNode
++#define CUgraphNodeParams MUgraphNodeParams
++#define CUgraphNodeType MUgraphNodeType
++#define CUgraphicsResource MUgraphicsResource
++#define CUipcEventHandle MUipcEventHandle
++#define CUipcMemHandle MUipcMemHandle
++#define CUjit_option MUjit_option
++#define CUlaunchAttribute MUlaunchAttribute
++#define CUlaunchConfig MUlaunchConfig
++#define CUmemcpyAttributes MUmemcpyAttributes
++#define CUmemoryPool MUmemoryPool
++#define CUmemorytype MUmemorytype
++#define CUmipmappedArray MUmipmappedArray
++#define CUmodule MUmodule
++#define CUoccupancyB2DSize MUoccupancyB2DSize
++#define CUpointer_attribute MUpointer_attribute
++#define CUresult MUresult
++#define CUstream MUstream
++#define CUstreamCaptureStatus MUstreamCaptureStatus
++#define CUstream_st MUstream_st
++#define CUtexObject MUtexObject
++#define CUuuid MUuuid
++#define cuuint64_t muuint64_t
++
++#define PFN_cuArray3DCreate_v3020 PFN_muArray3DCreate_v3020
++#define PFN_cuArray3DGetDescriptor_v3020 PFN_muArray3DGetDescriptor_v3020
++#define PFN_cuArrayCreate_v3020 PFN_muArrayCreate_v3020
++#define PFN_cuArrayDestroy_v2000 PFN_muArrayDestroy_v2000
++#define PFN_cuCtxCreate_v3020 PFN_muCtxCreate_v3020
++#define PFN_cuCtxDestroy_v4000 PFN_muCtxDestroy_v4000
++#define PFN_cuCtxDisablePeerAccess_v4000 PFN_muCtxDisablePeerAccess_v4000
++#define PFN_cuCtxEnablePeerAccess_v4000 PFN_muCtxEnablePeerAccess_v4000
++#define PFN_cuCtxGetCurrent_v4000 PFN_muCtxGetCurrent_v4000
++#define PFN_cuCtxGetDevice_v2000 PFN_muCtxGetDevice_v2000
++#define PFN_cuCtxPopCurrent_v4000 PFN_muCtxPopCurrent_v4000
++#define PFN_cuCtxPushCurrent_v4000 PFN_muCtxPushCurrent_v4000
++#define PFN_cuCtxSetCurrent_v4000 PFN_muCtxSetCurrent_v4000
++#define PFN_cuCtxSynchronize_v2000 PFN_muCtxSynchronize_v2000
++#define PFN_cuDeviceCanAccessPeer_v4000 PFN_muDeviceCanAccessPeer_v4000
++#define PFN_cuDeviceGetAttribute_v2000 PFN_muDeviceGetAttribute_v2000
++#define PFN_cuDeviceGetCount_v2000 PFN_muDeviceGetCount_v2000
++#define PFN_cuDeviceGetName_v2000 PFN_muDeviceGetName_v2000
++#define PFN_cuDeviceGetUuid_v11040 PFN_muDeviceGetUuid_v11040
++#define PFN_cuDeviceGet_v2000 PFN_muDeviceGet_v2000
++#define PFN_cuDevicePrimaryCtxRelease_v11000 PFN_muDevicePrimaryCtxRelease_v11000
++#define PFN_cuDevicePrimaryCtxRetain_v7000 PFN_muDevicePrimaryCtxRetain_v7000
++#define PFN_cuDriverGetVersion_v2020 PFN_muDriverGetVersion_v2020
++#define PFN_cuEventCreate_v2000 PFN_muEventCreate_v2000
++#define PFN_cuEventDestroy_v4000 PFN_muEventDestroy_v4000
++#define PFN_cuEventQuery_v2000 PFN_muEventQuery_v2000
++#define PFN_cuEventRecordWithFlags_v11010 PFN_muEventRecordWithFlags_v11010
++#define PFN_cuEventRecord_v2000 PFN_muEventRecord_v2000
++#define PFN_cuEventSynchronize_v2000 PFN_muEventSynchronize_v2000
++#define PFN_cuFuncGetAttribute_v2020 PFN_muFuncGetAttribute_v2020
++#define PFN_cuFuncSetAttribute_v9000 PFN_muFuncSetAttribute_v9000
++#define PFN_cuGetErrorName_v6000 PFN_muGetErrorName_v6000
++#define PFN_cuGetErrorString_v6000 PFN_muGetErrorString_v6000
++#define PFN_cuGetProcAddress PFN_muGetProcAddress
++#define PFN_cuGraphNodeGetDependentNodes_v10000 PFN_muGraphNodeGetDependentNodes_v10000
++#define PFN_cuGraphNodeGetType_v10000 PFN_muGraphNodeGetType_v10000
++#define PFN_cuGraphicsMapResources_v3000 PFN_muGraphicsMapResources_v3000
++#define PFN_cuGraphicsResourceGetMappedPointer_v3020 PFN_muGraphicsResourceGetMappedPointer_v3020
++#define PFN_cuGraphicsSubResourceGetMappedArray_v3000 PFN_muGraphicsSubResourceGetMappedArray_v3000
++#define PFN_cuGraphicsUnmapResources_v3000 PFN_muGraphicsUnmapResources_v3000
++#define PFN_cuGraphicsUnregisterResource_v3000 PFN_muGraphicsUnregisterResource_v3000
++#define PFN_cuInit_v2000 PFN_muInit_v2000
++#define PFN_cuIpcCloseMemHandle_v4010 PFN_muIpcCloseMemHandle_v4010
++#define PFN_cuIpcGetEventHandle_v4010 PFN_muIpcGetEventHandle_v4010
++#define PFN_cuIpcGetMemHandle_v4010 PFN_muIpcGetMemHandle_v4010
++#define PFN_cuIpcOpenEventHandle_v4010 PFN_muIpcOpenEventHandle_v4010
++#define PFN_cuIpcOpenMemHandle_v11000 PFN_muIpcOpenMemHandle_v11000
++#define PFN_cuLaunchKernel_v4000 PFN_muLaunchKernel_v4000
++#define PFN_cuMemGetInfo_v3020 PFN_muMemGetInfo_v3020
++#define PFN_cuMemcpy2DAsync_v3020 PFN_muMemcpy2DAsync_v3020
++#define PFN_cuMemcpy2D_v3020 PFN_muMemcpy2D_v3020
++#define PFN_cuMemcpy3DAsync_v3020 PFN_muMemcpy3DAsync_v3020
++#define PFN_cuMemcpy3D_v3020 PFN_muMemcpy3D_v3020
++#define PFN_cuMemcpyPeerAsync_v4000 PFN_muMemcpyPeerAsync_v4000
++#define PFN_cuMipmappedArrayCreate_v5000 PFN_muMipmappedArrayCreate_v5000
++#define PFN_cuMipmappedArrayDestroy_v5000 PFN_muMipmappedArrayDestroy_v5000
++#define PFN_cuMipmappedArrayGetLevel_v5000 PFN_muMipmappedArrayGetLevel_v5000
++#define PFN_cuModuleGetFunction_v2000 PFN_muModuleGetFunction_v2000
++#define PFN_cuModuleGetGlobal_v3020 PFN_muModuleGetGlobal_v3020
++#define PFN_cuModuleLoadDataEx_v2010 PFN_muModuleLoadDataEx_v2010
++#define PFN_cuModuleUnload_v2000 PFN_muModuleUnload_v2000
++#define PFN_cuOccupancyMaxActiveClusters_v11070 decltype(&muOccupancyMaxActiveClusters)
++#define PFN_cuOccupancyMaxPotentialBlockSize_v6050 PFN_muOccupancyMaxPotentialBlockSize_v6050
++#define PFN_cuPointerGetAttribute_v4000 PFN_muPointerGetAttribute_v4000
++#define PFN_cuStreamCreateWithPriority_v5050 PFN_muStreamCreateWithPriority_v5050
++#define PFN_cuStreamCreate_v2000 PFN_muStreamCreate_v2000
++#define PFN_cuStreamDestroy_v4000 PFN_muStreamDestroy_v4000
++#define PFN_cuStreamGetCaptureInfo_v11030 PFN_muStreamGetCaptureInfo_v11030
++#define PFN_cuStreamGetCtx_v9020 PFN_muStreamGetCtx_v9020
++#define PFN_cuStreamGetPriority_v5050 PFN_muStreamGetPriority_v5050
++#define PFN_cuStreamQuery_v2000 PFN_muStreamQuery_v2000
++#define PFN_cuStreamSynchronize_v2000 PFN_muStreamSynchronize_v2000
++#define PFN_cuStreamUpdateCaptureDependencies_v11030 PFN_muStreamUpdateCaptureDependencies_v11030
++#define PFN_cuStreamWaitEvent_v3020 PFN_muStreamWaitEvent_v3020
++#define PFN_cuTexObjectCreate_v5000 PFN_muTexObjectCreate_v5000
++#define PFN_cuTexObjectDestroy_v5000 PFN_muTexObjectDestroy_v5000
++
++#define CUDART_INF MUSART_INF
++#define CUDART_INF_F MUSART_INF_F
++#define CUDART_NAN MUSART_NAN
++#define CUDART_NAN_F MUSART_NAN_F
++#define cudaArray_t musaArray_t
++#define cudaCreateSurfaceObject musaCreateSurfaceObject
++#define cudaDestroySurfaceObject musaDestroySurfaceObject
++#define cudaDeviceCanAccessPeer musaDeviceCanAccessPeer
++#define cudaDeviceGetDefaultMemPool musaDeviceGetDefaultMemPool
++#define cudaDeviceGetGraphMemAttribute musaDeviceGetGraphMemAttribute
++#define cudaDeviceGraphMemTrim musaDeviceGraphMemTrim
++#define cudaDeviceSynchronize musaDeviceSynchronize
++#define cudaErrorCallRequiresNewerDriver musaErrorCallRequiresNewerDriver
++#define cudaErrorInvalidValue musaErrorInvalidValue
++#define cudaError_t musaError_t
++#define cudaEventCreate musaEventCreate
++#define cudaEventDestroy musaEventDestroy
++#define cudaEventRecord musaEventRecord
++#define cudaEventSynchronize musaEventSynchronize
++#define cudaGetDevice musaGetDevice
++#define cudaGetDeviceCount musaGetDeviceCount
++#define cudaEventElapsedTime musaEventElapsedTime
++#define cudaEvent_t musaEvent_t
++#define cudaFree musaFree
++#define cudaFreeAsync musaFreeAsync
++#define cudaFreeHost musaFreeHost
++#define cudaGetErrorString musaGetErrorString
++#define cudaGetLastError musaGetLastError
++#define cudaGraphAddChildGraphNode musaGraphAddChildGraphNode
++#define cudaGraphAddDependencies musaGraphAddDependencies
++#define cudaGraphAddEmptyNode musaGraphAddEmptyNode
++#define cudaGraphAddKernelNode musaGraphAddKernelNode
++#define cudaGraphAddMemFreeNode musaGraphAddMemFreeNode
++#define cudaGraphAddMemcpyNode1D musaGraphAddMemcpyNode1D
++#define cudaGraphChildGraphNodeGetGraph musaGraphChildGraphNodeGetGraph
++#define cudaGraphConditionalHandle musaGraphConditionalHandle
++#define cudaGraphConditionalHandleCreate musaGraphConditionalHandleCreate
++#define cudaGraphDebugDotPrint musaGraphDebugDotPrint
++#define cudaGraphDestroy musaGraphDestroy
++#define cudaGraphExecDestroy musaGraphExecDestroy
++#define cudaGraphExecMemcpyNodeSetParams1D musaGraphExecMemcpyNodeSetParams1D
++#define cudaGraphExec_t musaGraphExec_t
++#define cudaGraphGetNodes musaGraphGetNodes
++#define cudaGraphGetRootNodes musaGraphGetRootNodes
++#define cudaGraphInstantiateFlagAutoFreeOnLaunch musaGraphInstantiateFlagAutoFreeOnLaunch
++#define cudaGraphInstantiateWithFlags musaGraphInstantiateWithFlags
++#define cudaGraphLaunch musaGraphLaunch
++#define cudaGraphMemAttrUsedMemCurrent musaGraphMemAttrUsedMemCurrent
++#define cudaGraphMemcpyNodeGetParams musaGraphMemcpyNodeGetParams
++#define cudaGraphNode_t musaGraphNode_t
++#define cudaGraphRetainUserObject musaGraphRetainUserObject
++#define cudaGraphSetConditional musaGraphSetConditional
++#define cudaGraphUpload musaGraphUpload
++#define cudaGraphUserObjectMove musaGraphUserObjectMove
++#define cudaGraph_t musaGraph_t
++#define cudaKernelNodeParams musaKernelNodeParams
++#define cudaMalloc musaMalloc
++#define cudaMallocAsync musaMallocAsync
++#define cudaMallocHost musaMallocHost
++#define cudaMallocManaged musaMallocManaged
++#define cudaMemAccessDesc musaMemAccessDesc
++#define cudaMemAccessFlags musaMemAccessFlags
++#define cudaMemAccessFlagsProtNone musaMemAccessFlagsProtNone
++#define cudaMemAccessFlagsProtReadWrite musaMemAccessFlagsProtReadWrite
++#define cudaMemAllocNodeParams musaMemAllocNodeParams
++#define cudaMemAttachGlobal musaMemAttachGlobal
++#define cudaMemLocation musaMemLocation
++#define cudaMemLocationTypeDevice musaMemLocationTypeDevice
++#define cudaMemPoolAttrReleaseThreshold musaMemPoolAttrReleaseThreshold
++#define cudaMemPoolAttrUsedMemCurrent musaMemPoolAttrUsedMemCurrent
++#define cudaMemPoolAttrUsedMemHigh musaMemPoolAttrUsedMemHigh
++#define cudaMemPoolGetAccess musaMemPoolGetAccess
++#define cudaMemPoolGetAttribute musaMemPoolGetAttribute
++#define cudaMemPoolSetAccess musaMemPoolSetAccess
++#define cudaMemPoolSetAttribute musaMemPoolSetAttribute
++#define cudaMemPool_t musaMemPool_t
++#define cudaMemcpy musaMemcpy
++#define cudaMemcpy3DParms musaMemcpy3DParms
++#define cudaMemcpyAsync musaMemcpyAsync
++#define cudaMemcpyDefault musaMemcpyDefault
++#define cudaMemcpyDeviceToDevice musaMemcpyDeviceToDevice
++#define cudaMemcpyDeviceToHost musaMemcpyDeviceToHost
++#define cudaMemcpyHostToDevice musaMemcpyHostToDevice
++#define cudaMemcpyKind musaMemcpyKind
++#define cudaMemoryTypeUnregistered musaMemoryTypeUnregistered
++#define cudaMemsetAsync musaMemsetAsync
++#define cudaPeekAtLastError musaPeekAtLastError
++#define cudaPointerAttributes musaPointerAttributes
++#define cudaPointerGetAttributes musaPointerGetAttributes
++#define cudaResourceDesc musaResourceDesc
++#define cudaResourceTypeArray musaResourceTypeArray
++#define cudaStreamBeginCapture musaStreamBeginCapture
++#define cudaStreamBeginCaptureToGraph musaStreamBeginCaptureToGraph
++#define cudaStreamCaptureMode musaStreamCaptureMode
++#define cudaStreamCaptureModeGlobal musaStreamCaptureModeGlobal
++#define cudaStreamCaptureModeRelaxed musaStreamCaptureModeRelaxed
++#define cudaStreamCaptureModeThreadLocal musaStreamCaptureModeThreadLocal
++#define cudaStreamCaptureStatus musaStreamCaptureStatus
++#define cudaStreamCaptureStatusActive musaStreamCaptureStatusActive
++#define cudaStreamCaptureStatusNone musaStreamCaptureStatusNone
++#define cudaStreamEndCapture musaStreamEndCapture
++#define cudaStreamGetFlags musaStreamGetFlags
++#define cudaStreamGetId musaStreamGetId
++#define cudaStreamIsCapturing musaStreamIsCapturing
++#define cudaStreamNonBlocking musaStreamNonBlocking
++#define cudaStreamSetCaptureDependencies musaStreamSetCaptureDependencies
++#define cudaStreamSynchronize musaStreamSynchronize
++#define cudaStream_t musaStream_t
++#define cudaSuccess musaSuccess
++#define cudaSurfaceObject_t musaSurfaceObject_t
++#define cudaThreadExchangeStreamCaptureMode musaThreadExchangeStreamCaptureMode
++#define cudaUserObjectCreate musaUserObjectCreate
++#define cudaUserObjectNoDestructorSync musaUserObjectNoDestructorSync
++#define cudaUserObjectRelease musaUserObjectRelease
++#define cudaUserObject_t musaUserObject_t
++
++#define NVRTC_SUCCESS MTRTC_SUCCESS
++#define nvrtcCompileProgram mtrtcCompileProgram
++#define nvrtcCreateProgram mtrtcCreateProgram
++#define nvrtcDestroyProgram mtrtcDestroyProgram
++#define nvrtcGetCUBIN mtrtcGetFatBin
++#define nvrtcGetCUBINSize mtrtcGetFatBinSize
++#define nvrtcGetErrorString mtrtcGetErrorString
++#define nvrtcGetNumSupportedArchs mtrtcGetNumSupportedArchs
++#define nvrtcGetProgramLog mtrtcGetProgramLog
++#define nvrtcGetProgramLogSize mtrtcGetProgramLogSize
++#define nvrtcGetSupportedArchs mtrtcGetSupportedArchs
++#define nvrtcProgram mtrtcProgram
++#define nvrtcResult mtrtcResult
++#define nvrtcVersion mtrtcVersion
++musaError_t cudaGraphMemAllocNodeGetParams(MUgraphNode node, musaMemAllocNodeParams* params);
++musaError_t cudaGraphMemFreeNodeGetParams(MUgraphNode node, void** ptr);
++#endif  // !WP_NO_CRT
++#endif  // WP_ENABLE_MUSA
+diff --git a/warp/native/sparse.cu b/warp/native/sparse.cu
+index 9b6331e..69ca812 100644
+--- a/warp/native/sparse.cu
++++ b/warp/native/sparse.cu
+@@ -24,6 +24,9 @@
+ #include <cub/device/device_run_length_encode.cuh>
+ #include <cub/device/device_scan.cuh>
+ #include <cub/device/device_select.cuh>
++#if WP_ENABLE_MUSA
++#include <cub/iterator/transform_input_iterator.cuh>
++#endif
+ 
+ extern CUcontext get_current_context();
+ 
+@@ -119,6 +122,18 @@ struct BsrColumnIsActive {
+     CUDA_CALLABLE bool operator()(const int& col) const { return col >= 0; }
+ };
+ 
++#if WP_ENABLE_MUSA
++template <typename T, int BlockSize>
++__global__ void bsr_copy_selected_blocks(
++    BlockIterator<T, BlockSize> dst, const BlockValue<T, BlockSize>* src, const int* selected_count
++)
++{
++    const int i = blockIdx.x * blockDim.x + threadIdx.x;
++    if (i < *selected_count)
++        dst[i] = src[i];
++}
++#endif
++
+ template <typename T, int BlockSize>
+ bool bsr_select_compact_value_chunk_impl(
+     void* temp,
+@@ -132,12 +147,46 @@ bool bsr_select_compact_value_chunk_impl(
+     cudaStream_t stream
+ )
+ {
++#if WP_ENABLE_MUSA
++    // MUSA CUB selection requires out-of-place output. Reserve an aligned prefix
++    // of scratch for the temporary blocks, then copy back only the selected prefix.
++    using Block = BlockValue<T, BlockSize>;
++    const size_t output_bytes = (size_t(nnz_upper_bound) * sizeof(Block) + 255) & ~size_t(255);
++    auto* output = static_cast<Block*>(temp);
++    size_t select_bytes = temp ? temp_bytes - output_bytes : 0;
++    auto* select_scratch = temp ? static_cast<char*>(temp) + output_bytes : nullptr;
++    const auto input = BlockIterator<T, BlockSize>(values + component_offset, block_size);
++    const cub::TransformInputIterator<bool, BsrColumnIsActive, const int*> flags(bsr_columns, BsrColumnIsActive());
++    if (!check_cuda(
++            cub::DeviceSelect::Flagged(
++                select_scratch, select_bytes, input, flags, output, selected_count, nnz_upper_bound, stream
++            )
++        ))
++        return false;
++    temp_bytes = output_bytes + select_bytes;
++    if (temp) {
++        bsr_copy_selected_blocks<<<(nnz_upper_bound - 1) / 256 + 1, 256, 0, stream>>>(input, output, selected_count);
++        return check_cuda(cudaPeekAtLastError());
++    }
++    return true;
++#else
+     return check_cuda(
+         cub::DeviceSelect::FlaggedIf(
+             temp, temp_bytes, BlockIterator<T, BlockSize>(values + component_offset, block_size), bsr_columns,
+             selected_count, nnz_upper_bound, BsrColumnIsActive(), stream
+         )
+     );
++#endif
++}
++
++static bool
++bsr_select_compact_columns(void* temp, size_t& temp_bytes, int* columns, int* count, int nnz, cudaStream_t stream)
++{
++#if WP_ENABLE_MUSA
++    return bsr_select_compact_value_chunk_impl<int, 1>(temp, temp_bytes, columns, 1, 0, columns, count, nnz, stream);
++#else
++    return check_cuda(cub::DeviceSelect::If(temp, temp_bytes, columns, count, nnz, BsrColumnIsActive(), stream));
++#endif
+ }
+ 
+ template <typename T>
+@@ -1691,11 +1740,8 @@ bool wp_bsr_compress_inplace_device_impl(
+             return false;
+         if (nnz_upper_bound > 0) {
+             size_t column_select_bytes = 0;
+-            if (!check_cuda(
+-                    cub::DeviceSelect::If(
+-                        nullptr, column_select_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
+-                        BsrColumnIsActive(), stream
+-                    )
++            if (!bsr_select_compact_columns(
++                    nullptr, column_select_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound, stream
+                 ))
+                 return false;
+             scratch_bytes = std::max(scratch_bytes, column_select_bytes);
+@@ -1799,11 +1845,8 @@ bool wp_bsr_compress_inplace_device_impl(
+         {
+             begin_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream, context, "cub::DeviceSelect::If(bsr_columns)");
+             size_t temp_bytes = scratch_bytes;
+-            const bool ok = check_cuda(
+-                cub::DeviceSelect::If(
+-                    scratch->buffer(), temp_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
+-                    BsrColumnIsActive(), stream
+-                )
++            const bool ok = bsr_select_compact_columns(
++                scratch->buffer(), temp_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound, stream
+             );
+             end_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream);
+             if (!ok)
+diff --git a/warp/native/texture.cpp b/warp/native/texture.cpp
+index 8610d0f..2c00794 100644
+--- a/warp/native/texture.cpp
++++ b/warp/native/texture.cpp
+@@ -193,6 +193,13 @@ uint64_t wp_texture_create_device(
+     arr_desc.NumChannels = num_channels;
+     arr_desc.Flags = surface_access ? CUDA_ARRAY3D_SURFACE_LDST : 0;
+ 
++#if WP_ENABLE_MUSA
++    if (ndim == 3 && num_mip_levels > 1) {
++        wp::set_error_string("Warp MUSA error: 3D mipmapped textures are unsupported");
++        return 0;
++    }
++#endif
++
+     if (num_mip_levels > 1) {
+         CUmipmappedArray mipmap_array = NULL;
+         if (!check_cu(cuMipmappedArrayCreate_f(&mipmap_array, &arr_desc, (unsigned int)num_mip_levels))) {
+diff --git a/warp/native/texture.h b/warp/native/texture.h
+index 84cf3a1..748cabf 100644
+--- a/warp/native/texture.h
++++ b/warp/native/texture.h
+@@ -738,7 +738,7 @@ inline float cpu_sample_3d_channel(const Texture* tex, float u, float v, float w
+ // ============================================================================
+ 
+ // TODO: Implement texture fetch functions for Clang CUDA JIT (currently stubbed, texture API is not supported)
+-#if defined(__clang__) && defined(__CUDA__)
++#if defined(__clang__) && defined(__CUDA__) && !WP_ENABLE_MUSA
+ template <typename T> __device__ T tex1D(unsigned long long texObj, float x)
+ {
+     T v {};
+@@ -865,10 +865,14 @@ template <typename NativeType> struct texture_cuda_fetch {
+ 
+     static CUDA_CALLABLE_DEVICE NativeType sample(const texture3d_t& tex, float lod, float u, float v, float w)
+     {
++#if WP_ENABLE_MUSA
++        return tex3D<NativeType>(tex.tex, u, v, w);
++#else
+         if constexpr (use_cuda_texture_mixed_width_workaround && sizeof(NativeType) > sizeof(float))
+             return (lod < 0.0f) ? sample_base(tex, u, v, w) : tex3DLod<NativeType>(tex.tex, u, v, w, lod);
+         else
+             return (lod < 0.0f) ? tex3D<NativeType>(tex.tex, u, v, w) : tex3DLod<NativeType>(tex.tex, u, v, w, lod);
++#endif
+     }
+ };
+ 
+@@ -1254,6 +1258,7 @@ template <typename T> inline T cpu_texture_grad_texel(const Texture* tex, int le
+ #endif  // !defined(__CUDA_ARCH__)
+ 
+ #if defined(__CUDA_ARCH__)
++#if !WP_ENABLE_MUSA
+ // Integer coordinates bypass texture filtering. CUDA arrays, including 1D
+ // arrays, use the 2D array-fetch instruction; the 1D integer instruction is for
+ // linear-memory textures. Always fetch four channels to avoid mixed-width
+@@ -1306,6 +1311,14 @@ CUDA_CALLABLE_DEVICE inline vec4f cuda_texture_grad_fetch_protected(uint64 tex,
+     return cuda_texture_grad_fetch(tex, level, x, y, z);
+ }
+ 
++#else
++// MUSA samples exact texel centers with the texture object's native intrinsics.
++CUDA_CALLABLE_DEVICE inline float musa_texture_texel_center(int index, int normal, int base_dim, int level_dim)
++{
++    return (float(index) + 0.5f) / texture_coord_scale(normal, level_dim, base_dim);
++}
++#endif
++
+ // Integer fetches do not apply periodic or border addressing. CUDA texture
+ // dimensions are hardware-bounded, so their indices and periods fit in int32.
+ CUDA_CALLABLE_DEVICE inline int cuda_texture_grad_index(int index, int size, int mode, int normalized)
+@@ -1348,7 +1361,14 @@ template <typename T> CUDA_CALLABLE inline T texture_grad_texel(const texture1d_
+     x = cuda_texture_grad_index(x, width, tex.get_address_mode_u(), tex.get_use_normalized_coords());
+     if (x < 0 || x >= width)
+         return texture_sample_helper<T>::zero();
++#if WP_ENABLE_MUSA
++    const int normalized = tex.get_use_normalized_coords();
++    const float u = musa_texture_texel_center(x, normalized, tex.width, width);
++    const float4 value = tex1DLod<float4>(tex.tex, u, float(level));
++    return texture_grad_components<T>(vec4f(value.x, value.y, value.z, value.w));
++#else
+     return texture_grad_components<T>(cuda_texture_grad_fetch_protected(tex.tex, level, x, 0));
++#endif
+ #else
+     return cpu_texture_grad_texel<T>((const Texture*)tex.tex, level, x);
+ #endif
+@@ -1364,7 +1384,15 @@ CUDA_CALLABLE inline T texture_grad_texel(const texture2d_t& tex, int level, tex
+     y = cuda_texture_grad_index(y, height, tex.get_address_mode_v(), tex.get_use_normalized_coords());
+     if (x < 0 || x >= width || y < 0 || y >= height)
+         return texture_sample_helper<T>::zero();
++#if WP_ENABLE_MUSA
++    const int normalized = tex.get_use_normalized_coords();
++    const float u = musa_texture_texel_center(x, normalized, tex.width, width);
++    const float v = musa_texture_texel_center(y, normalized, tex.height, height);
++    const float4 value = tex2DLod<float4>(tex.tex, u, v, float(level));
++    return texture_grad_components<T>(vec4f(value.x, value.y, value.z, value.w));
++#else
+     return texture_grad_components<T>(cuda_texture_grad_fetch_protected(tex.tex, level, x, y));
++#endif
+ #else
+     return cpu_texture_grad_texel<T>((const Texture*)tex.tex, level, x, y);
+ #endif
+@@ -1383,7 +1411,16 @@ texture_grad_texel(const texture3d_t& tex, int level, texture_grad_index x, text
+     z = cuda_texture_grad_index(z, depth, tex.get_address_mode_w(), tex.get_use_normalized_coords());
+     if (x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= depth)
+         return texture_sample_helper<T>::zero();
++#if WP_ENABLE_MUSA
++    const int normalized = tex.get_use_normalized_coords();
++    const float u = musa_texture_texel_center(x, normalized, tex.width, width);
++    const float v = musa_texture_texel_center(y, normalized, tex.height, height);
++    const float w = musa_texture_texel_center(z, normalized, tex.depth, depth);
++    const float4 value = tex3D<float4>(tex.tex, u, v, w);
++    return texture_grad_components<T>(vec4f(value.x, value.y, value.z, value.w));
++#else
+     return texture_grad_components<T>(cuda_texture_grad_fetch_protected(tex.tex, level, x, y, z));
++#endif
+ #else
+     return cpu_texture_grad_texel<T>((const Texture*)tex.tex, level, x, y, z);
+ #endif
+diff --git a/warp/native/tile.h b/warp/native/tile.h
+index cb2295e..9da20c9 100644
+--- a/warp/native/tile.h
++++ b/warp/native/tile.h
+@@ -48,7 +48,7 @@ using wp_tile_lane_mask_bits_t = decltype(WP_TILE_LANE_MASK_ALL);
+ #if WP_ENABLE_CUDA || defined(__CUDACC_RTC__) || (defined(__clang__) && defined(__CUDA__))
+ 
+ // NVRTC has built-in float4; Clang CUDA JIT defines it in cuda_crt.h
+-#if defined(__CUDACC_RTC__) || (defined(__clang__) && defined(__CUDA__))
++#if WP_ENABLE_MUSA || defined(__CUDACC_RTC__) || (defined(__clang__) && defined(__CUDA__))
+ // float4 already available
+ #else
+ // NVCC: Include vector_types.h to get float4
+diff --git a/warp/native/tile_reduce.h b/warp/native/tile_reduce.h
+index bcef86e..9c4e279 100644
+--- a/warp/native/tile_reduce.h
++++ b/warp/native/tile_reduce.h
+@@ -365,7 +365,7 @@ template <typename Tile, typename Op> CUDA_CALLABLE_DEVICE auto tile_reduce_impl
+             __is_trivially_copyable(T) && __is_trivially_destructible(T),
+             "tile element type must be trivially copyable and destructible"
+         );
+-        __shared__ alignas(T) char partials_storage[warp_count * sizeof(T)];
++        alignas(T) __shared__ char partials_storage[warp_count * sizeof(T)];
+         T* partials = reinterpret_cast<T*>(partials_storage);
+         __shared__ int active_warps;
+ 
+@@ -412,7 +412,7 @@ tile_reduce_axis_impl(Op f, Tile& t, typename Tile::Type empty_identity, bool ha
+             __is_trivially_copyable(T) && __is_trivially_destructible(T),
+             "tile element type must be trivially copyable and destructible"
+         );
+-        __shared__ alignas(T) char output_buffer_storage[output_size * sizeof(T)];
++        alignas(T) __shared__ char output_buffer_storage[output_size * sizeof(T)];
+         T* output_buffer = reinterpret_cast<T*>(output_buffer_storage);
+ 
+         // create output layout for coordinate conversion (used by all tiers)
+@@ -473,7 +473,7 @@ tile_reduce_axis_impl(Op f, Tile& t, typename Tile::Type empty_identity, bool ha
+                 __is_trivially_copyable(T) && __is_trivially_destructible(T),
+                 "tile element type must be trivially copyable and destructible"
+             );
+-            __shared__ alignas(T) char warp_partials_storage[warp_count * sizeof(T)];
++            alignas(T) __shared__ char warp_partials_storage[warp_count * sizeof(T)];
+             T* warp_partials = reinterpret_cast<T*>(warp_partials_storage);
+ 
+             // each warp processes output slices
+@@ -525,7 +525,7 @@ tile_reduce_axis_impl(Op f, Tile& t, typename Tile::Type empty_identity, bool ha
+                 __is_trivially_copyable(T) && __is_trivially_destructible(T),
+                 "tile element type must be trivially copyable and destructible"
+             );
+-            __shared__ alignas(T) char partials_storage[warp_count * sizeof(T)];
++            alignas(T) __shared__ char partials_storage[warp_count * sizeof(T)];
+             T* partials = reinterpret_cast<T*>(partials_storage);
+             __shared__ int active_warps;
+ 
+@@ -642,7 +642,7 @@ CUDA_CALLABLE_DEVICE auto tile_arg_reduce_impl(Op f, OpTrack track, Tile& t)
+         __is_trivially_copyable(T) && __is_trivially_destructible(T),
+         "tile element type must be trivially copyable and destructible"
+     );
+-    __shared__ alignas(T) char partials_storage[warp_count * sizeof(T)];
++    alignas(T) __shared__ char partials_storage[warp_count * sizeof(T)];
+     T* partials = reinterpret_cast<T*>(partials_storage);
+     __shared__ int partials_idx[warp_count];
+ 
+@@ -1032,7 +1032,7 @@ template <typename Tile, typename AdjTile> CUDA_CALLABLE void adj_tile_sum(Tile&
+         __is_trivially_copyable(T) && __is_trivially_destructible(T),
+         "tile element type must be trivially copyable and destructible"
+     );
+-    __shared__ alignas(T) char scratch_storage[sizeof(T)];
++    alignas(T) __shared__ char scratch_storage[sizeof(T)];
+     T& scratch = *reinterpret_cast<T*>(scratch_storage);
+     if (WP_TILE_THREAD_IDX == 0)
+         scratch = adj_reg.data[0];
+@@ -1121,7 +1121,7 @@ template <typename TileA, typename TileB> CUDA_CALLABLE auto tile_dot(TileA& a,
+             __is_trivially_copyable(ScalarT) && __is_trivially_destructible(ScalarT),
+             "tile element type must be trivially copyable and destructible"
+         );
+-        __shared__ alignas(ScalarT) char partials_storage[warp_count * sizeof(ScalarT)];
++        alignas(ScalarT) __shared__ char partials_storage[warp_count * sizeof(ScalarT)];
+         ScalarT* partials = reinterpret_cast<ScalarT*>(partials_storage);
+         __shared__ int active_warps;
+ 
+@@ -1190,7 +1190,7 @@ CUDA_CALLABLE void adj_tile_dot(TileA& a, TileB& b, AdjTileA& adj_a, AdjTileB& a
+         __is_trivially_copyable(ScalarT) && __is_trivially_destructible(ScalarT),
+         "tile element type must be trivially copyable and destructible"
+     );
+-    __shared__ alignas(ScalarT) char scratch_storage[sizeof(ScalarT)];
++    alignas(ScalarT) __shared__ char scratch_storage[sizeof(ScalarT)];
+     ScalarT& scratch = *reinterpret_cast<ScalarT*>(scratch_storage);
+     if (WP_TILE_THREAD_IDX == 0)
+         scratch = adj_reg.data[0];
+diff --git a/warp/native/volume_builder.cu b/warp/native/volume_builder.cu
+index 0037243..1442b4a 100644
+--- a/warp/native/volume_builder.cu
++++ b/warp/native/volume_builder.cu
+@@ -12,8 +12,10 @@
+ #include <optional>
+ 
+ #include <cub/cub.cuh>
++#if !WP_ENABLE_MUSA
+ #include <cuda.h>
+ #include <cuda_runtime_api.h>
++#endif
+ 
+ namespace {
+ 
+diff --git a/warp/native/warp.cpp b/warp/native/warp.cpp
+index eddefdf..114178c 100644
+--- a/warp/native/warp.cpp
++++ b/warp/native/warp.cpp
+@@ -149,6 +149,15 @@ int wp_is_error_output_enabled() { return int(wp::is_error_output_enabled()); }
+ 
+ int wp_is_cuda_enabled() { return int(WP_ENABLE_CUDA); }
+ 
++int wp_is_musa_enabled()
++{
++#if WP_ENABLE_MUSA
++    return 1;
++#else
++    return 0;
++#endif
++}
++
+ int wp_is_cuda_compatibility_enabled() { return int(WP_ENABLE_CUDA_COMPATIBILITY); }
+ 
+ int wp_is_mathdx_enabled() { return int(WP_ENABLE_MATHDX); }
+diff --git a/warp/native/warp.cu b/warp/native/warp.cu
+index a6a2a70..5c1deef 100644
+--- a/warp/native/warp.cu
++++ b/warp/native/warp.cu
+@@ -14,8 +14,10 @@
+ #include <cstdlib>
+ #include <fstream>
+ 
++#if !WP_ENABLE_MUSA
+ #include <nvPTXCompiler.h>
+ #include <nvrtc.h>
++#endif
+ #if WP_ENABLE_MATHDX
+ #include <libcublasdx.h>
+ #include <libcufftdx.h>
+@@ -89,6 +91,7 @@ bool check_nvrtc_result(nvrtcResult result, const char* file, int line)
+     return false;
+ }
+ 
++#if !WP_ENABLE_MUSA
+ bool check_nvptx_result(nvPTXCompileResult result, const char* file, int line)
+ {
+     if (result == NVPTXCOMPILE_SUCCESS)
+@@ -125,6 +128,7 @@ bool check_nvptx_result(nvPTXCompileResult result, const char* file, int line)
+     fprintf(stderr, "Warp PTX compilation error %u: %s (%s:%d)\n", unsigned(result), error_string, file, line);
+     return false;
+ }
++#endif
+ 
+ bool check_generic(int result, const char* file, int line)
+ {
+@@ -1048,7 +1052,9 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
+         // Note: the capture id is stable across pause/resume of the same graph, so this
+         // path is taken again for frees that occur after the conditional completes.
+         auto capture_iter = g_captures.find(capture_id);
+-        if (!alloc_info.side_allocation && capture_iter != g_captures.end()
++        // MUSA 5.2 leaves manually inserted free nodes unjoined. Let the
++        // existing graph-destruction callback release these allocations.
++        if (!WP_ENABLE_MUSA && !alloc_info.side_allocation && capture_iter != g_captures.end()
+             && capture_id == get_capture_id(capture_iter->second->stream)) {
+             CaptureInfo* capture = capture_iter->second;
+             cudaGraph_t graph = get_capture_graph(capture->stream);
+@@ -2624,12 +2630,23 @@ int wp_cuda_driver_version()
+ {
+     int version;
+     if (check_cu(cuDriverGetVersion_f(&version)))
++#if WP_ENABLE_MUSA
++        return version / 10;
++#else
+         return version;
++#endif
+     else
+         return 0;
+ }
+ 
+-int wp_cuda_toolkit_version() { return CUDA_VERSION; }
++int wp_cuda_toolkit_version()
++{
++#if WP_ENABLE_MUSA
++    return MUSA_VERSION / 10;
++#else
++    return CUDA_VERSION;
++#endif
++}
+ 
+ int wp_nvrtc_version()
+ {
+@@ -3920,10 +3937,12 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
+         run_deferred_actions();
+     }
+ 
++#if !WP_ENABLE_MUSA
+     if (wp_cuda_driver_version() < 13000 && !insert_graph_root_kernel(graph)) {
+         cudaGraphDestroy(graph);
+         return false;
+     }
++#endif
+ 
+     if (graph_ret)
+         *graph_ret = graph;
+@@ -3948,12 +3967,17 @@ bool wp_cuda_graph_create_exec(void* context, void* stream, void* graph, void**
+         ))
+         return false;
+ 
++    // MUSA uploads the executable when the graph is first launched.
++#if !WP_ENABLE_MUSA
+     // Usually uploading the graph explicitly is optional, but when updating graph nodes (e.g., indirect dispatch)
+     // then the upload is required because otherwise the graph nodes that get updated might not yet be uploaded, which
+     // results in undefined behavior.
+     CUstream cuda_stream = static_cast<CUstream>(stream);
+-    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream)))
++    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream))) {
++        cudaGraphExecDestroy(graph_exec);
+         return false;
++    }
++#endif
+ 
+     if (graph_exec_ret)
+         *graph_exec_ret = graph_exec;
+@@ -4139,6 +4163,11 @@ void* wp_cuda_graph_insert_free_node(void* context, void* alloc_node_)
+         return NULL;
+     void* ptr = alloc_params.dptr;
+ 
++#if WP_ENABLE_MUSA
++    wp::set_error_string("Warp MUSA error: explicit graph free node insertion is unsupported");
++    return nullptr;
++#endif
++
+     // use wp_free_device_async() and get the free node it added
+     void* free_node = NULL;
+     wp_free_device_async(context, ptr, &free_node);
+@@ -4982,6 +5011,84 @@ static nvJitLinkResult link_ltoirs(
+ }
+ #endif
+ 
++#if WP_ENABLE_MUSA
++static bool compile_musa_module(
++    const char* source,
++    const char* name,
++    int arch,
++    const char* include_dir,
++    int num_extra_includes,
++    const char** extra_includes,
++    bool debug,
++    int optimization_level,
++    bool verbose,
++    bool verify_fp,
++    bool fast_math,
++    bool fuse_fp,
++    bool lineinfo,
++    std::vector<char>& output,
++    std::string& diagnostic
++)
++{
++    std::vector<std::string> args = {
++        "--gpu-architecture=mp_" + std::to_string(arch),
++        "-std=c++17",
++        "-DWP_ENABLE_MUSA=1",
++        "-DWP_ENABLE_MATHDX=0",
++        std::string("-I") + include_dir,
++        "-O" + std::to_string(optimization_level),
++        debug ? "-D_DEBUG" : "-DNDEBUG",
++        fuse_fp ? "-ffp-contract=fast" : "-ffp-contract=off",
++    };
++    if (debug || lineinfo)
++        args.emplace_back("-gline-tables-only");
++    if (verify_fp)
++        args.emplace_back("-DWP_VERIFY_FP");
++    if (fast_math)
++        args.emplace_back("-ffast-math");
++    for (int i = 0; i < num_extra_includes; ++i)
++        args.emplace_back(std::string("-I") + extra_includes[i]);
++
++    std::vector<const char*> options;
++    for (const auto& arg : args)
++        options.push_back(arg.c_str());
++
++    mtrtcProgram program = nullptr;
++    mtrtcResult result = mtrtcCreateProgram(&program, source, name, 0, nullptr, nullptr);
++    if (result != MTRTC_SUCCESS) {
++        diagnostic = mtrtcGetErrorString(result);
++        return false;
++    }
++
++    result = mtrtcCompileProgram(program, static_cast<int>(options.size()), options.data());
++    if (result != MTRTC_SUCCESS || verbose) {
++        size_t log_size = 0;
++        if (mtrtcGetProgramLogSize(program, &log_size) == MTRTC_SUCCESS && log_size > 1) {
++            std::vector<char> log(log_size);
++            if (mtrtcGetProgramLog(program, log.data()) == MTRTC_SUCCESS) {
++                if (result != MTRTC_SUCCESS)
++                    diagnostic = log.data();
++                else
++                    fprintf(stderr, "%s", log.data());
++            }
++        }
++    }
++
++    if (result == MTRTC_SUCCESS) {
++        size_t size = 0;
++        result = mtrtcGetFatBinSize(program, &size);
++        if (result == MTRTC_SUCCESS) {
++            output.resize(size);
++            result = mtrtcGetFatBin(program, output.data());
++        }
++    }
++
++    mtrtcDestroyProgram(&program);
++    if (result != MTRTC_SUCCESS && diagnostic.empty())
++        diagnostic = mtrtcGetErrorString(result);
++    return result == MTRTC_SUCCESS;
++}
++#else
+ // Whether a debug-mode NVRTC build compiles device-debug code (-G). Windows
+ // debug builds keep assertions and line info only.
+ static bool nvrtc_device_debug(bool debug)
+@@ -5097,6 +5204,8 @@ static void append_common_nvrtc_compile_options(
+     options.push_back("--diag-suppress=177,550");  // "was declared but never referenced", "was set but never used"
+ }
+ 
++#endif  // WP_ENABLE_MUSA
++
+ size_t wp_cuda_compile_program(
+     const char* cuda_src,
+     const char* program_name,
+@@ -5122,6 +5231,24 @@ size_t wp_cuda_compile_program(
+     int* ltoir_input_types
+ )
+ {
++#if WP_ENABLE_MUSA
++    if (num_ltoirs > 0 || (arch_suffix && *arch_suffix)) {
++        fprintf(stderr, "Warp MUSA error: unsupported JIT link inputs or architecture suffix\n");
++        return size_t(-1);
++    }
++
++    std::vector<char> output;
++    std::string diagnostic;
++    if (!compile_musa_module(
++            cuda_src, program_name, arch, include_dir, num_cuda_include_dirs, cuda_include_dirs, debug,
++            optimization_level, verbose, verify_fp, fast_math, fuse_fp, lineinfo, output, diagnostic
++        )) {
++        fprintf(stderr, "Warp MUSA compilation error in %s:\n%s\n", program_name, diagnostic.c_str());
++        return size_t(-1);
++    }
++
++    return write_file(output.data(), output.size(), output_path, "wb") ? 0 : size_t(-1);
++#else
+     // use file extension to determine whether to output PTX, raw LTOIR, or CUBIN
+     const char* output_ext = strrchr(output_path, '.');
+     bool use_ptx = output_ext && strcmp(output_ext + 1, "ptx") == 0;
+@@ -5393,6 +5520,7 @@ size_t wp_cuda_compile_program(
+     check_nvrtc(nvrtcDestroyProgram(&prog));
+ 
+     return res;
++#endif  // WP_ENABLE_MUSA
+ }
+ 
+ #if WP_ENABLE_MATHDX
+@@ -5714,6 +5842,7 @@ bool wp_cuda_compile_solver(
+ 
+ #endif
+ 
++#if !WP_ENABLE_MUSA
+ static const char* apic_nvptx_error_string(nvPTXCompileResult result)
+ {
+     switch (result) {
+@@ -5738,6 +5867,8 @@ static const char* apic_nvptx_error_string(nvPTXCompileResult result)
+     }
+ }
+ 
++#endif
++
+ static std::string apic_cuda_error_string(CUresult result)
+ {
+     const char* name = nullptr;
+@@ -5766,6 +5897,13 @@ static bool apic_cuda_load_module_data(
+     ContextGuard guard(context);
+     *module = nullptr;
+ 
++#if WP_ENABLE_MUSA
++    if (load_ptx) {
++        diagnostic = "MUSA cannot load PTX modules";
++        return false;
++    }
++    const void* input = data;
++#else
+     std::vector<uint8_t> terminated_input;
+     const void* input = data;
+     size_t input_size = size;
+@@ -5849,6 +5987,8 @@ static bool apic_cuda_load_module_data(
+         return true;
+     }
+ 
++#endif  // WP_ENABLE_MUSA
++
+     CUresult result = cuModuleLoadDataEx_f(module, input, 0, nullptr, nullptr);
+     if (result != CUDA_SUCCESS) {
+         diagnostic = apic_cuda_error_string(result);
+@@ -5881,6 +6021,19 @@ static bool apic_cuda_compile_program_to_memory(
+         return false;
+     }
+ 
++#if WP_ENABLE_MUSA
++    if (use_ptx || (arch_suffix && *arch_suffix)) {
++        diagnostic = "MUSA requires a FatBin target architecture";
++        return false;
++    }
++    std::vector<char> binary;
++    if (!compile_musa_module(
++            cuda_source.c_str(), program_name, arch, include_dir, 0, nullptr, recipe.debug, recipe.optimization_level,
++            false, recipe.verify_fp, recipe.fast_math, recipe.fuse_fp, recipe.lineinfo, binary, diagnostic
++        ))
++        return false;
++    output.assign(binary.begin(), binary.end());
++#else
+     std::string arch_option = std::string("--gpu-architecture=") + (use_ptx ? "compute_" : "sm_") + std::to_string(arch)
+         + (arch_suffix ? arch_suffix : "");
+     std::string include_option = std::string("--include-path=") + include_dir;
+@@ -5933,6 +6086,7 @@ static bool apic_cuda_compile_program_to_memory(
+         // The output is published to the guest cache as a .ptx file.
+         output.resize(ptx_size_without_nul(reinterpret_cast<const char*>(output.data()), output.size()));
+     }
++#endif  // WP_ENABLE_MUSA
+     return true;
+ }
+ 
+@@ -5951,8 +6105,16 @@ static void* cuda_load_module_image(void* context, const char* image, size_t siz
+ {
+     ContextGuard guard(context);
+ 
+-    int driver_cuda_version = 0;
+     CUmodule module = NULL;
++#if WP_ENABLE_MUSA
++    if (is_ptx) {
++        fprintf(stderr, "Warp MUSA error: Cannot load PTX modules\n");
++        return nullptr;
++    }
++    if (!check_cu(cuModuleLoadDataEx_f(&module, image, 0, nullptr, nullptr)))
++        return nullptr;
++#else
++    int driver_cuda_version = 0;
+ 
+     if (is_ptx) {
+         if (check_cu(cuDriverGetVersion_f(&driver_cuda_version)) && driver_cuda_version >= CUDA_VERSION) {
+@@ -6025,6 +6187,7 @@ static void* cuda_load_module_image(void* context, const char* image, size_t siz
+         }
+     }
+ 
++#endif  // WP_ENABLE_MUSA
+     return module;
+ }
+ 
+diff --git a/warp/native/warp.h b/warp/native/warp.h
+index afb5f7c..da18dcc 100644
+--- a/warp/native/warp.h
++++ b/warp/native/warp.h
+@@ -51,6 +51,8 @@ WP_API int wp_is_error_output_enabled();
+ 
+ // whether Warp was compiled with CUDA support
+ WP_API int wp_is_cuda_enabled();
++
++WP_API int wp_is_musa_enabled();
+ // whether Warp was compiled with enhanced CUDA compatibility
+ WP_API int wp_is_cuda_compatibility_enabled();
+ // whether Warp was compiled with MathDx support
+-- 
+2.43.0
+
