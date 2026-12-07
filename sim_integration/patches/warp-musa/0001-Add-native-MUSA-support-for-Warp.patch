@@ -1,7 +1,7 @@
 From 25f1c991d9e533899f468c89e105923c0a397628 Mon Sep 17 00:00:00 2001
 From: spyzss <144357765+spyzss@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 06:15:39 -0600
-Subject: [PATCH 1/5] Add native MUSA support for Warp
+Subject: [PATCH 1/6] Add native MUSA support for Warp
 
 Run Warp kernels on Moore Threads S5000 with the device aliases used by existing simulation applications. Keep Torch tensors and streams shareable on the native runtime and cache MTRTC FatBins by architecture.
 

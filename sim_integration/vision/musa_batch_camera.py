@@ -19,8 +19,13 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
+import hashlib
 import math
+import os
 from pathlib import Path
+import shutil
+import subprocess
 from typing import Any, Literal, Sequence, Tuple
 
 import mujoco
@@ -40,11 +45,13 @@ wp.set_module_options({"enable_backward": False})
 # ---------------------------------------------------------------------------
 
 def get_shared_torch_stream(device: str | wp.Device) -> torch.cuda.Stream:
-    """Return a PyTorch ExternalStream wrapping Warp's active MUSA/CUDA stream."""
+    """Return a PyTorch stream matching Warp's active MUSA/CUDA stream."""
     wp_dev = wp.get_device(device)
     raw_stream = wp.get_stream(wp_dev).cuda_stream
     # Resolve matching PyTorch device string (musa:N on Moore Threads, cuda:N otherwise).
     probe = wp.to_torch(wp.zeros(1, dtype=wp.float32, device=wp_dev))
+    if not raw_stream:
+        return torch.cuda.default_stream(probe.device)
     return torch.cuda.ExternalStream(raw_stream, device=probe.device)
 
 
@@ -143,6 +150,223 @@ def _to_wp_mat33(m: np.ndarray) -> wp.mat33:
         float(a[1, 0]), float(a[1, 1]), float(a[1, 2]),
         float(a[2, 0]), float(a[2, 1]), float(a[2, 2]),
     )
+
+
+def _geom_groups_to_bitmask(geom_groups: Sequence[int] | None) -> int:
+    """Convert geom group tuple to a 6-bit mask (0x3F = include all)."""
+    if geom_groups is None:
+        return 0x3F
+    mask = 0
+    for g in geom_groups:
+        gi = int(g)
+        if 0 <= gi <= 5:
+            mask |= 1 << gi
+    return mask
+
+
+# ---------------------------------------------------------------------------
+# Native MTT S5000 (mp_31) SMEM-BVH Backend Loader (Auto-JIT + Graceful Fallback)
+# ---------------------------------------------------------------------------
+
+_NATIVE_LIB: ctypes.CDLL | None = None
+_NATIVE_LIB_CHECKED: bool = False
+_NATIVE_LIB_PATH: Path | None = None
+_SMEM_STACK_DEPTH = 32
+
+
+def _configure_native_lib_signatures(lib: ctypes.CDLL) -> None:
+    c_u64 = ctypes.c_uint64
+    c_i32 = ctypes.c_int32
+    c_u32 = ctypes.c_uint32
+    c_f32 = ctypes.c_float
+    c_vp = ctypes.c_void_p
+    p_u64 = ctypes.POINTER(c_u64)
+    p_i32 = ctypes.POINTER(c_i32)
+    p_f32 = ctypes.POINTER(c_f32)
+
+    lib.musa_vision_extract_scene_bvh.argtypes = [
+        c_u64, c_u64, c_u64, c_i32, p_u64, p_u64, p_u64, p_i32,
+    ]
+    lib.musa_vision_extract_scene_bvh.restype = ctypes.c_int
+
+    lib.musa_vision_build_mesh_atlas.argtypes = [
+        c_i32, p_u64, p_u64, p_u64, p_i32,
+        c_i32, p_u64, p_u64, p_u64, p_i32,
+        p_i32, p_i32, p_i32,
+    ]
+    lib.musa_vision_build_mesh_atlas.restype = c_vp
+
+    lib.musa_vision_destroy_mesh_atlas.argtypes = [c_vp]
+    lib.musa_vision_destroy_mesh_atlas.restype = None
+
+    lib.musa_vision_launch_camera.argtypes = [
+        c_vp, c_vp, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64,
+        c_u64, c_u64, c_u64, c_u64,
+        c_u64, c_u64, c_u64, c_u64, c_u64,
+        c_u64, ctypes.c_int,
+        c_u32, ctypes.c_int, ctypes.c_int, c_f32,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, c_f32, c_f32,
+        ctypes.c_int, ctypes.c_int,
+        p_f32, p_f32, p_f32,
+        c_f32, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, c_f32, p_f32,
+        c_u64, c_u64, c_u64, c_u64, c_u64,
+    ]
+    lib.musa_vision_launch_camera.restype = ctypes.c_int
+
+    lib.musa_vision_launch_lidar.argtypes = [
+        c_vp, c_vp, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64, c_u64,
+        c_u64, c_u64, c_u64, c_u64,
+        c_u64, c_u64, c_u64, c_u64, c_u64,
+        c_u64, ctypes.c_int,
+        c_u32, ctypes.c_int, ctypes.c_int, c_f32,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        p_f32, p_f32, c_f32,
+        c_u64, c_u64,
+        c_u64, c_u64, c_u64, c_u64,
+    ]
+    lib.musa_vision_launch_lidar.restype = ctypes.c_int
+
+    lib.musa_vision_query_kernel_stats.argtypes = [
+        ctypes.c_int, p_i32, p_i32, p_i32, p_i32, p_i32,
+    ]
+    lib.musa_vision_query_kernel_stats.restype = ctypes.c_int
+
+
+def _resolve_native_cache_dir() -> Path:
+    for env_key in ("MUSA_VISION_CACHE_DIR", "WARP_CACHE_DIR", "WARP_CACHE_PATH"):
+        val = os.environ.get(env_key)
+        if val:
+            return Path(val) / "musa_vision_native"
+    kcd = getattr(wp.config, "kernel_cache_dir", None)
+    if kcd:
+        return Path(kcd) / "musa_vision_native"
+    return Path.home() / ".cache" / "musa_vision_native"
+
+
+def _load_native_vision_lib() -> ctypes.CDLL | None:
+    """Load or auto-JIT-compile the native mp_31 SMEM-BVH shared library.
+
+    Returns ``None`` cleanly on non-MUSA hosts or if ``mcc`` is unavailable so
+    callers fall back transparently to the pure-Warp backend.
+    """
+    global _NATIVE_LIB, _NATIVE_LIB_CHECKED, _NATIVE_LIB_PATH
+    if _NATIVE_LIB_CHECKED:
+        return _NATIVE_LIB
+
+    here = Path(__file__).resolve().parent
+    src_path = here / "musa_bvh_raycast.mu"
+    build_script = here / "build_vision_kernel.sh"
+    arch = os.environ.get("MUSA_VISION_ARCH", "mp_31")
+
+    # Optional explicit .so override.
+    override_so = os.environ.get("MUSA_VISION_NATIVE_SO")
+    if override_so and Path(override_so).is_file():
+        try:
+            lib = ctypes.CDLL(override_so)
+            _configure_native_lib_signatures(lib)
+            _NATIVE_LIB = lib
+            _NATIVE_LIB_PATH = Path(override_so)
+            _NATIVE_LIB_CHECKED = True
+            return _NATIVE_LIB
+        except (OSError, AttributeError):
+            pass
+
+    if not src_path.is_file():
+        _NATIVE_LIB_CHECKED = True
+        return None
+
+    h = hashlib.sha256()
+    h.update(src_path.read_bytes())
+    if build_script.is_file():
+        h.update(build_script.read_bytes())
+    h.update(arch.encode("utf-8"))
+    digest = h.hexdigest()[:16]
+
+    cache_dir = _resolve_native_cache_dir()
+    so_path = cache_dir / f"libmusa_bvh_raycast_{arch}_{digest}.so"
+
+    if not so_path.is_file():
+        musa_home = Path(os.environ.get("MUSA_HOME", "/usr/local/musa"))
+        mcc_path = musa_home / "bin" / "mcc"
+        if not (mcc_path.is_file() and os.access(mcc_path, os.X_OK) and build_script.is_file()):
+            _NATIVE_LIB_CHECKED = True
+            return None
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            env = os.environ.copy()
+            env["MUSA_VISION_ARCH"] = arch
+            env["MUSA_HOME"] = str(musa_home)
+            if "TMPDIR" not in env:
+                env["TMPDIR"] = str(cache_dir)
+            subprocess.run(
+                ["bash", str(build_script), str(so_path)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+        except Exception:
+            _NATIVE_LIB_CHECKED = True
+            return None
+
+    try:
+        lib = ctypes.CDLL(str(so_path))
+        _configure_native_lib_signatures(lib)
+        _NATIVE_LIB = lib
+        _NATIVE_LIB_PATH = so_path
+    except (OSError, AttributeError):
+        _NATIVE_LIB = None
+        _NATIVE_LIB_PATH = None
+    _NATIVE_LIB_CHECKED = True
+    return _NATIVE_LIB
+
+
+def get_native_kernel_stats() -> dict[str, dict[str, Any]] | None:
+    """Query hardware register, local-spill, SMEM, and occupancy stats for native mp_31 kernels."""
+    lib = _load_native_vision_lib()
+    if lib is None:
+        return None
+    names = (
+        "render_camera_mesh_plane",
+        "render_camera_prim",
+        "render_camera_mixed",
+        "lidar_scan_mesh_plane",
+        "lidar_scan_prim",
+        "lidar_scan_mixed",
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for kid, name in enumerate(names):
+        regs = ctypes.c_int32()
+        lmem = ctypes.c_int32()
+        smem = ctypes.c_int32()
+        ab = ctypes.c_int32()
+        mt = ctypes.c_int32()
+        rc = lib.musa_vision_query_kernel_stats(
+            kid,
+            ctypes.byref(regs),
+            ctypes.byref(lmem),
+            ctypes.byref(smem),
+            ctypes.byref(ab),
+            ctypes.byref(mt),
+        )
+        if rc == 0:
+            occ = 100.0 * (ab.value * 128) / max(mt.value, 1)
+            out[name] = {
+                "regs": int(regs.value),
+                "priv_bytes": int(lmem.value),
+                "smem_bytes": int(smem.value),
+                "active_blocks_per_sm": int(ab.value),
+                "max_threads_per_sm": int(mt.value),
+                "occupancy_pct": round(occ, 2),
+            }
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -889,6 +1113,117 @@ class MusaSceneBVH:
                 outputs=[self.group_root],
             )
 
+        # Initialize optional native mp_31 SMEM-BVH2 packed atlas (graceful fallback if absent).
+        self._native_lib: ctypes.CDLL | None = None
+        self._native_ready: bool = False
+        self._native_atlas: int | None = None
+        self._native_scene_node_lowers: int = 0
+        self._native_scene_node_uppers: int = 0
+        self._native_scene_prim_indices: int = 0
+        self._native_scene_max_depth: int = 0
+        self._native_mesh_max_depth: int = 0
+        self._native_max_stack_depth: int = 0
+        self._native_has_meshes: bool = False
+        self._native_kernel_kind: int = 0
+        enabled_types = set(int(t) for t in mj_model.geom_type[enabled_ids_np])
+        has_mesh_or_hf = (int(GeomType.MESH) in enabled_types) or (int(GeomType.HFIELD) in enabled_types)
+        non_plane_prims = enabled_types - {int(GeomType.PLANE), int(GeomType.MESH), int(GeomType.HFIELD)}
+        if not has_mesh_or_hf:
+            self._native_kernel_kind = 0  # KERNEL_PRIM_ONLY
+        elif not non_plane_prims:
+            self._native_kernel_kind = 1  # KERNEL_MESH_PLANE
+        else:
+            self._native_kernel_kind = 2  # KERNEL_FULL_MIXED
+        self._init_native_backend(total_leaves)
+
+    def _init_native_backend(self, total_leaves: int) -> None:
+        if self.device.is_cpu:
+            return
+        lib = _load_native_vision_lib()
+        if lib is None:
+            return
+
+        with wp.ScopedDevice(self.device):
+            wp.synchronize()
+
+        nl_ptr = ctypes.c_uint64(0)
+        nu_ptr = ctypes.c_uint64(0)
+        pi_ptr = ctypes.c_uint64(0)
+        sc_depth = ctypes.c_int32(0)
+        rc = lib.musa_vision_extract_scene_bvh(
+            ctypes.c_uint64(int(self.bvh_id)),
+            ctypes.c_uint64(int(self.lower.ptr)),
+            ctypes.c_uint64(int(self.upper.ptr)),
+            ctypes.c_int32(int(total_leaves)),
+            ctypes.byref(nl_ptr),
+            ctypes.byref(nu_ptr),
+            ctypes.byref(pi_ptr),
+            ctypes.byref(sc_depth),
+        )
+        if rc != 0 or nl_ptr.value == 0 or nu_ptr.value == 0 or pi_ptr.value == 0:
+            return
+
+        nmesh = int(self.mj_model.nmesh)
+        nhfield = int(self.mj_model.nhfield)
+        atlas_ptr: int | None = None
+        mesh_depth = ctypes.c_int32(0)
+
+        if nmesh > 0 or nhfield > 0:
+            m_ids = (ctypes.c_uint64 * max(nmesh, 1))()
+            m_pts = (ctypes.c_uint64 * max(nmesh, 1))()
+            m_idx = (ctypes.c_uint64 * max(nmesh, 1))()
+            m_tri = (ctypes.c_int32 * max(nmesh, 1))()
+            for mid in range(nmesh):
+                mesh = self._mesh_registry[mid]
+                m_ids[mid] = int(mesh.id)
+                m_pts[mid] = int(mesh.points.ptr)
+                m_idx[mid] = int(mesh.indices.ptr)
+                m_tri[mid] = int(len(mesh.indices) // 3)
+
+            h_ids = (ctypes.c_uint64 * max(nhfield, 1))()
+            h_pts = (ctypes.c_uint64 * max(nhfield, 1))()
+            h_idx = (ctypes.c_uint64 * max(nhfield, 1))()
+            h_tri = (ctypes.c_int32 * max(nhfield, 1))()
+            for hid in range(nhfield):
+                hmesh = self._hfield_registry[hid]
+                h_ids[hid] = int(hmesh.id)
+                h_pts[hid] = int(hmesh.points.ptr)
+                h_idx[hid] = int(hmesh.indices.ptr)
+                h_tri[hid] = int(len(hmesh.indices) // 3)
+
+            tot_nodes = ctypes.c_int32(0)
+            tot_tris = ctypes.c_int32(0)
+            atlas_ptr = lib.musa_vision_build_mesh_atlas(
+                ctypes.c_int32(nmesh), m_ids, m_pts, m_idx, m_tri,
+                ctypes.c_int32(nhfield), h_ids, h_pts, h_idx, h_tri,
+                ctypes.byref(mesh_depth),
+                ctypes.byref(tot_nodes),
+                ctypes.byref(tot_tris),
+            )
+            if not atlas_ptr:
+                return
+
+        self._native_lib = lib
+        self._native_atlas = atlas_ptr
+        self._native_scene_node_lowers = int(nl_ptr.value)
+        self._native_scene_node_uppers = int(nu_ptr.value)
+        self._native_scene_prim_indices = int(pi_ptr.value)
+        self._native_scene_max_depth = int(sc_depth.value)
+        self._native_mesh_max_depth = int(mesh_depth.value)
+        self._native_max_stack_depth = int(sc_depth.value) + int(mesh_depth.value)
+        self._native_has_meshes = (nmesh > 0) or (nhfield > 0)
+        self._native_ready = True
+
+    def __del__(self) -> None:
+        atlas = getattr(self, "_native_atlas", None)
+        lib = getattr(self, "_native_lib", None)
+        if atlas and lib is not None:
+            try:
+                lib.musa_vision_destroy_mesh_atlas(ctypes.c_void_p(atlas))
+            except Exception:
+                pass
+            self._native_atlas = None
+
     def refit(self, model_gpu: Model, data_gpu: Data) -> None:
         """Asynchronously refit the multi-world scene BVH from live GPU geom poses."""
         with wp.ScopedDevice(self.device):
@@ -956,6 +1291,7 @@ class MusaBatchCamera:
         light_dir: Sequence[float] = (0.45, -0.35, 0.82),
         device: str | wp.Device = "cuda:0",
         scene_bvh: MusaSceneBVH | None = None,
+        backend: Literal["auto", "native", "warp"] | None = None,
     ) -> None:
         self.mj_model = mj_model
         self.nworld = int(nworld)
@@ -1014,11 +1350,18 @@ class MusaBatchCamera:
         # Filtering & lighting.
         self.geom_groups = None if geom_groups is None else tuple(int(g) for g in geom_groups)
         self._geomgroup_vec6 = _geom_groups_to_vec6(self.geom_groups)
+        self._geomgroup_mask = _geom_groups_to_bitmask(self.geom_groups)
         self.body_exclude = -1 if body_exclude is None else resolve_body_id(mj_model, body_exclude)
 
         ld = np.asarray(light_dir, dtype=np.float64)
         ld = ld / max(np.linalg.norm(ld), 1e-12)
         self._light_dir_wp = _to_wp_vec3(ld)
+
+        # Native C ctypes float arrays (persistent, zero per-frame allocations).
+        self._pos_c = (ctypes.c_float * 3)(*[float(v) for v in self._pos_np])
+        self._rot_c = (ctypes.c_float * 9)(*[float(v) for v in self._rot_np.reshape(9)])
+        self._target_offset_c = (ctypes.c_float * 3)(*[float(v) for v in self._target_offset_np])
+        self._light_dir_c = (ctypes.c_float * 3)(*[float(v) for v in ld])
 
         # Shared or private scene BVH.
         if scene_bvh is None:
@@ -1049,6 +1392,22 @@ class MusaBatchCamera:
             self.rgb: torch.Tensor = wp.to_torch(self._rgb_wp)
             self.rgbd_chw: torch.Tensor = wp.to_torch(self._rgbd_chw_wp)
 
+            # Resolve backend ("auto" prefers native mp_31 SMEM-BVH when ready).
+            req_backend = backend if backend is not None else os.environ.get("MUSA_VISION_BACKEND", "auto")
+            if req_backend == "native" and not self.scene_bvh._native_ready:
+                raise RuntimeError("Requested backend='native' but native mp_31 SMEM-BVH library is unavailable")
+            self._use_native = (req_backend in ("auto", "native")) and self.scene_bvh._native_ready
+            self.active_backend = "native_mp31" if self._use_native else "warp"
+
+            # Optional global stack overflow buffer ONLY if tree depth can exceed SMEM depth.
+            self._overflow_wp: wp.array | None = None
+            self._overflow_cap: int = 0
+            if self._use_native and self.scene_bvh._native_max_stack_depth >= _SMEM_STACK_DEPTH:
+                self._overflow_cap = max(32, self.scene_bvh._native_max_stack_depth - _SMEM_STACK_DEPTH + 16)
+                self._overflow_wp = wp.empty(
+                    (self.nworld * self.height * self.width, self._overflow_cap), dtype=wp.uint32
+                )
+
         self._frame = CameraFrame(
             rgb=self.rgb,
             depth=self.depth,
@@ -1057,10 +1416,117 @@ class MusaBatchCamera:
             rgbd_chw=self.rgbd_chw,
         )
 
+    def set_pose(
+        self,
+        pos: Sequence[float],
+        lookat: Sequence[float] | None = None,
+        rot_mat: np.ndarray | None = None,
+        up: Sequence[float] = (0.0, 0.0, 1.0),
+    ) -> None:
+        """Update camera position/orientation synchronously for both Warp and native backends."""
+        self._pos_np = np.asarray(pos, dtype=np.float64)
+        if rot_mat is not None:
+            self._rot_np = np.asarray(rot_mat, dtype=np.float64).reshape(3, 3)
+        elif lookat is not None:
+            self._rot_np = lookat_rotation_matrix(self._pos_np, np.asarray(lookat, dtype=np.float64), up=up)
+        self._local_pos_wp = _to_wp_vec3(self._pos_np)
+        self._local_rot_wp = _to_wp_mat33(self._rot_np)
+        for i in range(3):
+            self._pos_c[i] = float(self._pos_np[i])
+        flat_rot = self._rot_np.reshape(9)
+        for i in range(9):
+            self._rot_c[i] = float(flat_rot[i])
+
+    def _can_run_native(self, model_gpu: Model, data_gpu: Data) -> bool:
+        if not self._use_native or not self.scene_bvh._native_ready:
+            return False
+        mat_rgba_arr = model_gpu.mat_rgba
+        mat_ok = mat_rgba_arr is None or mat_rgba_arr.is_contiguous
+        return (
+            model_gpu.body_weldid.is_contiguous
+            and model_gpu.geom_type.is_contiguous
+            and model_gpu.geom_bodyid.is_contiguous
+            and model_gpu.geom_dataid.is_contiguous
+            and model_gpu.geom_matid.is_contiguous
+            and model_gpu.geom_group.is_contiguous
+            and model_gpu.geom_size.is_contiguous
+            and model_gpu.geom_rgba.is_contiguous
+            and mat_ok
+            and data_gpu.geom_xpos.is_contiguous
+            and data_gpu.geom_xmat.is_contiguous
+            and data_gpu.xpos.is_contiguous
+            and data_gpu.xmat.is_contiguous
+        )
+
     def render(self, model_gpu: Model, data_gpu: Data, refit_bvh: bool = True) -> CameraFrame:
         """Render RGB, depth, normal, segmentation, and CHW RGB-D on GPU (zero host sync)."""
         if refit_bvh:
             self.scene_bvh.refit(model_gpu, data_gpu)
+
+        if self._can_run_native(model_gpu, data_gpu):
+            lib = self.scene_bvh._native_lib
+            assert lib is not None
+            stream_ptr = wp.get_stream(self.device).cuda_stream
+            ngeom = int(model_gpu.geom_type.shape[0])
+            nbody = int(data_gpu.xpos.shape[1])
+            mat_rgba_arr = model_gpu.mat_rgba
+            nmat = int(mat_rgba_arr.shape[1]) if (mat_rgba_arr is not None and len(mat_rgba_arr.shape) >= 2) else 0
+            mat_rgba_rows = int(mat_rgba_arr.shape[0]) if nmat > 0 else 1
+            mat_rgba_ptr = int(mat_rgba_arr.ptr) if (nmat > 0 and mat_rgba_arr.ptr) else 0
+
+            rc = lib.musa_vision_launch_camera(
+                ctypes.c_void_p(stream_ptr),
+                ctypes.c_void_p(self.scene_bvh._native_atlas or 0),
+                self.scene_bvh._native_kernel_kind,
+                ngeom, nmat, nbody, self.scene_bvh.bvh_ngeom,
+                int(model_gpu.geom_dataid.shape[0]),
+                int(model_gpu.geom_matid.shape[0]),
+                int(model_gpu.geom_size.shape[0]),
+                int(model_gpu.geom_rgba.shape[0]),
+                mat_rgba_rows,
+                int(model_gpu.body_weldid.ptr),
+                int(model_gpu.geom_type.ptr),
+                int(model_gpu.geom_bodyid.ptr),
+                int(model_gpu.geom_dataid.ptr),
+                int(model_gpu.geom_matid.ptr),
+                int(model_gpu.geom_group.ptr),
+                int(model_gpu.geom_size.ptr),
+                int(model_gpu.geom_rgba.ptr),
+                mat_rgba_ptr,
+                int(data_gpu.geom_xpos.ptr),
+                int(data_gpu.geom_xmat.ptr),
+                int(data_gpu.xpos.ptr),
+                int(data_gpu.xmat.ptr),
+                self.scene_bvh._native_scene_node_lowers,
+                self.scene_bvh._native_scene_node_uppers,
+                self.scene_bvh._native_scene_prim_indices,
+                int(self.scene_bvh.group_root.ptr),
+                int(self.scene_bvh.enabled_geom_ids.ptr),
+                int(self._overflow_wp.ptr) if self._overflow_wp is not None else 0,
+                self._overflow_cap,
+                self._geomgroup_mask,
+                1 if self.flg_static else 0,
+                self.body_exclude,
+                self.max_dist,
+                self.nworld, self.width, self.height, self.half_w, self.half_h,
+                self._track_mode_int, self.body_id,
+                self._pos_c, self._rot_c, self._target_offset_c,
+                self.miss_depth,
+                1 if self.z_depth else 0,
+                1 if self.render_rgb else 0,
+                1 if self.enable_rgbd_chw else 0,
+                1 if self.checkerboard_ground else 0,
+                self.checker_tile_size,
+                self._light_dir_c,
+                int(self._depth_wp.ptr),
+                int(self._normal_wp.ptr),
+                int(self._seg_wp.ptr),
+                int(self._rgb_wp.ptr),
+                int(self._rgbd_chw_wp.ptr),
+            )
+            if rc == 0:
+                return self._frame
+            raise RuntimeError(f"musa_vision_launch_camera failed with musaError={rc}")
 
         with wp.ScopedDevice(self.device):
             wp.launch(
@@ -1260,6 +1726,7 @@ class MusaLidarSensor:
         miss_range: float | None = None,
         device: str | wp.Device = "cuda:0",
         scene_bvh: MusaSceneBVH | None = None,
+        backend: Literal["auto", "native", "warp"] | None = None,
     ) -> None:
         origins_np = np.asarray(local_origins, dtype=np.float32)
         dirs_np = np.asarray(local_dirs, dtype=np.float32)
@@ -1285,9 +1752,13 @@ class MusaLidarSensor:
         self.alignment = resolved_align
 
         self._mount_pos_wp = _to_wp_vec3(mount_pos)
-        self._mount_rot_wp = _to_wp_mat33(quat_wxyz_to_matrix(mount_quat))
+        mount_rot_np = quat_wxyz_to_matrix(mount_quat)
+        self._mount_rot_wp = _to_wp_mat33(mount_rot_np)
+        self._mount_pos_c = (ctypes.c_float * 3)(*[float(v) for v in mount_pos])
+        self._mount_rot_c = (ctypes.c_float * 9)(*[float(v) for v in mount_rot_np.reshape(9)])
         self.geom_groups = None if geom_groups is None else tuple(int(g) for g in geom_groups)
         self._geomgroup_vec6 = _geom_groups_to_vec6(self.geom_groups)
+        self._geomgroup_mask = _geom_groups_to_bitmask(self.geom_groups)
         self.body_exclude = -1 if body_exclude is None else resolve_body_id(mj_model, body_exclude)
 
         if scene_bvh is None:
@@ -1315,6 +1786,20 @@ class MusaLidarSensor:
             self.hit_points: torch.Tensor = wp.to_torch(self._hit_points_wp)
             self.normals: torch.Tensor = wp.to_torch(self._normals_wp)
             self.geom_ids: torch.Tensor = wp.to_torch(self._geomids_wp)
+
+            req_backend = backend if backend is not None else os.environ.get("MUSA_VISION_BACKEND", "auto")
+            if req_backend == "native" and not self.scene_bvh._native_ready:
+                raise RuntimeError("Requested backend='native' but native mp_31 SMEM-BVH library is unavailable")
+            self._use_native = (req_backend in ("auto", "native")) and self.scene_bvh._native_ready
+            self.active_backend = "native_mp31" if self._use_native else "warp"
+
+            self._overflow_wp: wp.array | None = None
+            self._overflow_cap: int = 0
+            if self._use_native and self.scene_bvh._native_max_stack_depth >= _SMEM_STACK_DEPTH:
+                self._overflow_cap = max(32, self.scene_bvh._native_max_stack_depth - _SMEM_STACK_DEPTH + 16)
+                self._overflow_wp = wp.empty(
+                    (self.nworld * self.num_rays, self._overflow_cap), dtype=wp.uint32
+                )
 
         self._scan = LidarScan(
             ranges=self.ranges,
@@ -1368,10 +1853,89 @@ class MusaLidarSensor:
         kwargs.setdefault("alignment", "yaw" if kwargs.get("body") is not None else "world")
         return cls(mj_model, nworld, origins, dirs, **kwargs)
 
+    def _can_run_native(self, model_gpu: Model, data_gpu: Data) -> bool:
+        if not self._use_native or not self.scene_bvh._native_ready:
+            return False
+        mat_rgba_arr = model_gpu.mat_rgba
+        mat_ok = mat_rgba_arr is None or mat_rgba_arr.is_contiguous
+        return (
+            model_gpu.body_weldid.is_contiguous
+            and model_gpu.geom_type.is_contiguous
+            and model_gpu.geom_bodyid.is_contiguous
+            and model_gpu.geom_dataid.is_contiguous
+            and model_gpu.geom_matid.is_contiguous
+            and model_gpu.geom_group.is_contiguous
+            and model_gpu.geom_size.is_contiguous
+            and model_gpu.geom_rgba.is_contiguous
+            and mat_ok
+            and data_gpu.geom_xpos.is_contiguous
+            and data_gpu.geom_xmat.is_contiguous
+            and data_gpu.xpos.is_contiguous
+            and data_gpu.xmat.is_contiguous
+        )
+
     def scan(self, model_gpu: Model, data_gpu: Data, refit_bvh: bool = True) -> LidarScan:
         """Execute batched LiDAR / height-scan raycasting on GPU (zero host sync)."""
         if refit_bvh:
             self.scene_bvh.refit(model_gpu, data_gpu)
+
+        if self._can_run_native(model_gpu, data_gpu):
+            lib = self.scene_bvh._native_lib
+            assert lib is not None
+            stream_ptr = wp.get_stream(self.device).cuda_stream
+            ngeom = int(model_gpu.geom_type.shape[0])
+            nbody = int(data_gpu.xpos.shape[1])
+            mat_rgba_arr = model_gpu.mat_rgba
+            nmat = int(mat_rgba_arr.shape[1]) if (mat_rgba_arr is not None and len(mat_rgba_arr.shape) >= 2) else 0
+            mat_rgba_rows = int(mat_rgba_arr.shape[0]) if nmat > 0 else 1
+            mat_rgba_ptr = int(mat_rgba_arr.ptr) if (nmat > 0 and mat_rgba_arr.ptr) else 0
+
+            rc = lib.musa_vision_launch_lidar(
+                ctypes.c_void_p(stream_ptr),
+                ctypes.c_void_p(self.scene_bvh._native_atlas or 0),
+                self.scene_bvh._native_kernel_kind,
+                ngeom, nmat, nbody, self.scene_bvh.bvh_ngeom,
+                int(model_gpu.geom_dataid.shape[0]),
+                int(model_gpu.geom_matid.shape[0]),
+                int(model_gpu.geom_size.shape[0]),
+                int(model_gpu.geom_rgba.shape[0]),
+                mat_rgba_rows,
+                int(model_gpu.body_weldid.ptr),
+                int(model_gpu.geom_type.ptr),
+                int(model_gpu.geom_bodyid.ptr),
+                int(model_gpu.geom_dataid.ptr),
+                int(model_gpu.geom_matid.ptr),
+                int(model_gpu.geom_group.ptr),
+                int(model_gpu.geom_size.ptr),
+                int(model_gpu.geom_rgba.ptr),
+                mat_rgba_ptr,
+                int(data_gpu.geom_xpos.ptr),
+                int(data_gpu.geom_xmat.ptr),
+                int(data_gpu.xpos.ptr),
+                int(data_gpu.xmat.ptr),
+                self.scene_bvh._native_scene_node_lowers,
+                self.scene_bvh._native_scene_node_uppers,
+                self.scene_bvh._native_scene_prim_indices,
+                int(self.scene_bvh.group_root.ptr),
+                int(self.scene_bvh.enabled_geom_ids.ptr),
+                int(self._overflow_wp.ptr) if self._overflow_wp is not None else 0,
+                self._overflow_cap,
+                self._geomgroup_mask,
+                1 if self.flg_static else 0,
+                self.body_exclude,
+                self.max_dist,
+                self.nworld, self.num_rays, self._align_mode_int, self.body_id,
+                self._mount_pos_c, self._mount_rot_c, self.miss_range,
+                int(self._local_origins_wp.ptr),
+                int(self._local_dirs_wp.ptr),
+                int(self._ranges_wp.ptr),
+                int(self._hit_points_wp.ptr),
+                int(self._normals_wp.ptr),
+                int(self._geomids_wp.ptr),
+            )
+            if rc == 0:
+                return self._scan
+            raise RuntimeError(f"musa_vision_launch_lidar failed with musaError={rc}")
 
         with wp.ScopedDevice(self.device):
             wp.launch(

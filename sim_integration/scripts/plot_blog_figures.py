@@ -123,16 +123,17 @@ def make_fig2(out_dir: Path):
     """Physics parity vs CPU MuJoCo (log scale) + Zero-EGL MusaBatchCamera throughput."""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 4.7), gridspec_kw={"width_ratios": [1.18, 1.0]})
 
-    # Left: Physics parity (max abs qpos & qvel error vs CPU MuJoCo, 30 steps)
+    # Left: Physics parity (max abs qpos & qvel error vs CPU MuJoCo, cold JIT cache)
     models = [
+        "Soft-Body Flex\n(multiflex, nflex=3)",
         "16× Unitree G1\n(4,793 contacts)",
         "16× Humanoid\n(2,554 contacts)",
         "Unitree G1\n(35 meshes)",
         "Humanoid\n(27 DOFs)",
         "Cartpole\n(2 DOFs)",
     ]
-    qpos_err = [6.66e-6, 5.45e-6, 5.55e-7, 1.16e-6, 5.15e-9]
-    qvel_err = [7.01e-4, 3.79e-4, 2.22e-5, 2.43e-5, 2.76e-7]
+    qpos_err = [1.65e-6, 6.66e-6, 5.45e-6, 5.24e-7, 1.03e-6, 5.15e-9]
+    qvel_err = [2.07e-4, 7.01e-4, 3.79e-4, 2.03e-5, 2.43e-5, 2.76e-7]
 
     y = np.arange(len(models))
     h = 0.34
@@ -142,44 +143,47 @@ def make_fig2(out_dir: Path):
     ax1.set_xlim(1e-9, 8e-2)
 
     for i, (qp, qv) in enumerate(zip(qpos_err, qvel_err)):
-        ax1.text(qp * 1.35, y[i] + h / 2, f"{qp:.2e}", va="center", ha="left", fontsize=8.5, color=TEAL, fontweight="bold")
-        ax1.text(qv * 1.35, y[i] - h / 2, f"{qv:.2e}", va="center", ha="left", fontsize=8.5, color=BLUE, fontweight="bold")
+        ax1.text(qp * 1.35, y[i] + h / 2, f"{qp:.2e}", va="center", ha="left", fontsize=8.3, color=TEAL, fontweight="bold")
+        ax1.text(qv * 1.35, y[i] - h / 2, f"{qv:.2e}", va="center", ha="left", fontsize=8.3, color=BLUE, fontweight="bold")
 
     ax1.axvline(1e-5, color=SLATE, linestyle=":", linewidth=1.1, zorder=2)
-    ax1.text(1e-5, 4.55, "1e-5", ha="center", va="bottom", fontsize=8.2, color=SLATE)
+    ax1.text(1e-5, 5.55, "1e-5", ha="center", va="bottom", fontsize=8.2, color=SLATE)
 
     style_ax(ax1, grid_axis="x")
     ax1.set_yticks(y)
-    ax1.set_yticklabels(models, fontsize=9.3)
+    ax1.set_yticklabels(models, fontsize=9.1)
     ax1.set_xlabel("Max Absolute Error vs. CPU MuJoCo (log scale)", fontsize=10.3)
-    ax1.set_title("Cold-Cache Physics Parity (30 Steps, MTT S5000)", loc="left", fontsize=11.5, fontweight="bold", pad=12)
-    ax1.legend(frameon=False, loc="upper right", fontsize=9.0)
+    ax1.set_title("Cold-Cache Rigid + Soft-Body Parity (MTT S5000)", loc="left", fontsize=11.4, fontweight="bold", pad=12)
+    ax1.legend(frameon=False, loc="upper right", fontsize=8.8)
 
-    # Right: Zero-EGL MusaBatchCamera throughput (n=256 envs, live BVH refit)
+    # Right: Zero-EGL MusaBatchCamera throughput (v1 Warp vs v2 Native mp_31 SMEM-BVH2, n=256)
     cam_labels = ["Cartpole\n64×64\n(Primitives)", "Unitree G1\n64×64\n(35 Meshes)", "Unitree G1\n128×128\n(35 Meshes)"]
-    cam_fps = [47990.7, 4630.5, 1016.8]
-    cam_mpix = [196.6, 19.0, 16.7]
-    colors = [TEAL, BLUE, PLUM]
+    v1_fps = [48838.8, 4639.3, 1020.2]
+    v2_fps = [786501.9, 118896.2, 26208.5]
+    gains = [16.1, 25.6, 25.7]
 
     cx = np.arange(len(cam_labels))
-    ax2.bar(cx, cam_fps, width=0.52, color=colors, alpha=0.92, zorder=3)
+    w = 0.34
+    ax2.bar(cx - w / 2, v1_fps, width=w, color=SLATE, alpha=0.65, label="v1 Pure-Warp Baseline", zorder=3)
+    ax2.bar(cx + w / 2, v2_fps, width=w, color=TEAL, alpha=0.95, label="v2 Native mp_31 SMEM-BVH2 (priv=0 B)", zorder=4)
     ax2.set_yscale("log")
-    ax2.set_ylim(300, 180000)
+    ax2.set_ylim(300, 1.2e7)
 
-    for i, (fps, mpix) in enumerate(zip(cam_fps, cam_mpix)):
-        ax2.text(cx[i], fps * 1.18, f"{fps:,.0f} FPS\n({mpix:.1f} MPix/s)",
-                 ha="center", va="bottom", fontsize=8.9, fontweight="bold", color=NAVY)
+    for i, (f1, f2, g) in enumerate(zip(v1_fps, v2_fps, gains)):
+        ax2.text(cx[i] - w / 2, f1 * 1.20, f"{f1:,.0f}", ha="center", va="bottom", fontsize=8.0, color=SLATE, fontweight="bold")
+        ax2.text(cx[i] + w / 2, f2 * 1.20, f"{f2:,.0f}\n({g:.1f}×)", ha="center", va="bottom", fontsize=8.5, color=TEAL, fontweight="bold")
 
-    ax2.annotate("CPU mj_ray Parity (n=8, incl. 48×80):\n• 100.000% Geom-ID exact match\n• 9.56e-6 – 2.61e-5 m depth err\n• 0.0 PyTorch Conv2d stream race",
-                 xy=(1.5, 12000), xytext=(0.68, 22000),
-                 fontsize=8.3, color=NAVY,
-                 bbox=dict(boxstyle="round,pad=0.4", facecolor="#f8fafc", edgecolor=BLUE, linewidth=0.9))
+    ax2.annotate("Native mp_31 SMEM-BVH2:\n• 99.997%–100% mj_ray Geom-ID\n• 0 B private spill, 33–42% occ.\n• 0.0 PyTorch Conv2d stream race",
+                 xy=(1.5, 220000), xytext=(0.82, 520000),
+                 fontsize=8.0, color=NAVY,
+                 bbox=dict(boxstyle="round,pad=0.36", facecolor="#f8fafc", edgecolor=TEAL, linewidth=0.9))
 
     style_ax(ax2, grid_axis="y")
     ax2.set_xticks(cx)
-    ax2.set_xticklabels(cam_labels, fontsize=9.3)
+    ax2.set_xticklabels(cam_labels, fontsize=9.2)
     ax2.set_ylabel("Batched RGB-D+Normal+Seg FPS (log)", fontsize=10.3)
-    ax2.set_title("Zero-EGL MusaBatchCamera (1× S5000, n=256)", loc="left", fontsize=11.5, fontweight="bold", pad=12)
+    ax2.set_title("Zero-EGL MusaBatchCamera (1× S5000, n=256)", loc="left", fontsize=11.4, fontweight="bold", pad=12)
+    ax2.legend(frameon=False, loc="upper left", fontsize=8.4)
 
     fig.tight_layout(w_pad=2.4)
     fig.savefig(out_dir / "fig2_physics_and_vision_parity.png")

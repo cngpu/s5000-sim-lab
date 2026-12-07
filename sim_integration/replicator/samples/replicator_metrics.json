@@ -1,0 +1,110 @@
+{
+  "pipeline": "s5000-sim-lab + cycles_musa (Open-Source Isaac Replicator on MTT S5000)",
+  "hardware": "1x Moore Threads MTT S5000 (mp_31, 80 GiB, MUSA 5.2.0)",
+  "blender_version": "4.5.3 LTS (unmodified official binary + cycles_musa shim)",
+  "task": "Mjlab-Velocity-Flat-Unitree-G1",
+  "trajectory": {
+    "num_frames": 48,
+    "fps": 24.0,
+    "num_geoms": 36,
+    "num_meshes": 35,
+    "policy_mode": "gait",
+    "rollout_stats": {
+      "export_elapsed_s": 12.4159,
+      "sim_frames_per_sec": 3.87,
+      "mean_track_body_z_m": 0.7148,
+      "min_track_body_z_m": 0.493,
+      "mean_geom_step_disp_m": 0.04081,
+      "max_geom_total_disp_m": 0.75292
+    }
+  },
+  "render_config": {
+    "showcase_resolution": "640x360",
+    "showcase_samples": 16,
+    "hero_resolution": "960x540",
+    "hero_samples": 64,
+    "passes": [
+      "OIDN RGB Beauty",
+      "32-bit IndexOB EXR",
+      "32-bit Metric Depth EXR"
+    ]
+  },
+  "gpu_vs_cpu_parity": {
+    "frame": 16,
+    "samples": 16,
+    "shim_sync": true,
+    "raw_rgb": {
+      "psnr_db": 77.782,
+      "mae": 2e-06,
+      "max_diff": 0.035294
+    },
+    "denoised_rgb": {
+      "psnr_db": 76.403,
+      "mae": 5e-06,
+      "max_diff": 0.031373
+    },
+    "indexob": {
+      "exact_match_px": 230399,
+      "total_px": 230400,
+      "exact_match_pct": 99.999566,
+      "unique_ids_gpu": 36
+    },
+    "depth": {
+      "valid_px": 182095,
+      "mae_m": 1e-06,
+      "p99_err_m": 1e-05
+    }
+  },
+  "throughput_benchmarks": {
+    "cpu_ref": {
+      "threads": 16,
+      "steady_fps": 1.7246,
+      "steady_mean_ms": 579.83
+    },
+    "gpu_single_n1": {
+      "workers": 1,
+      "threads": 8,
+      "steady_fps": 2.3865,
+      "steady_mean_ms": 419.02,
+      "speedup_vs_cpu": 1.38,
+      "peak_vram_delta_mib": 1196
+    },
+    "gpu_multiprocess_n2": {
+      "workers": 2,
+      "threads_per_worker": 4,
+      "aggregate_steady_fps": 2.326,
+      "aggregate_e2e_fps": 1.931,
+      "speedup_vs_cpu": 1.35,
+      "peak_vram_delta_mib": 2392
+    },
+    "gpu_multiprocess_n4": {
+      "workers": 4,
+      "threads_per_worker": 4,
+      "aggregate_steady_fps": 2.645,
+      "aggregate_e2e_fps": 2.388,
+      "speedup_vs_cpu": 1.53,
+      "peak_vram_delta_mib": 4778,
+      "vram_pct_of_80gib": 5.83
+    },
+    "hero_frame_gpu_ms": 2031.93
+  },
+  "validation": {
+    "num_frames": 48,
+    "min_pixel_std": 58.32,
+    "mean_pixel_luma": 83.68,
+    "mean_interframe_l1": 4.8,
+    "max_interframe_l1": 12.027
+  },
+  "samples": {
+    "beauty_png": "g1_pbr_beauty.png",
+    "passes_png": "g1_pbr_passes.png",
+    "compare_png": "g1_pbr_vs_fast_compare.png",
+    "showcase_mp4": {
+      "file": "g1_pbr_showcase.mp4",
+      "frames": 48,
+      "fps": 24.0,
+      "size_bytes": 218962,
+      "size_mb": 0.209
+    }
+  }
+}

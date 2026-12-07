@@ -12,12 +12,14 @@ Full-featured open-source GPU robotics simulation, batched zero-EGL vision rende
 
 | Component | Path | Purpose |
 |---|---|---|
-| **Prebuilt `warp-musa` Wheel** | `dist/warp_lang-1.21.0.dev0+musa52.mp31-py3-none-manylinux_2_35_x86_64.whl` | **8.52 MiB** zero-compile wheel (`RUNPATH=[$ORIGIN:/usr/local/musa/lib]`, 113 JIT headers, 0 stray `.o`, SHA-256 `a56ad240...`) |
-| **`warp-musa` Patch Series** | `sim_integration/patches/warp-musa/0001..0005*.patch` | Clean 5-commit `git format-patch` series for upstream `NVIDIA/warp @ 0d981d2c` (`libmusa.so` + `libmtrtc.so` FatBin JIT + `mcc` fallback + `torch_musa`/`torchada` zero-copy) |
+| **Prebuilt `warp-musa` Wheel** | `dist/warp_lang-1.21.0.dev0+musa52.mp31-py3-none-manylinux_2_35_x86_64.whl` | **8.96 MiB** zero-compile wheel (`RUNPATH=[$ORIGIN:/usr/local/musa/lib]`, 113 JIT headers, 0 stray `.o`, SHA-256 `dbf53500...`, includes `0006` `ccd_kernel` + `collision_flex` fix) |
+| **`warp-musa` Patch Series** | `sim_integration/patches/warp-musa/0001..0006*.patch` | Clean 6-commit `git format-patch` series for upstream `NVIDIA/warp @ 0d981d2c` (`libmusa.so` + `libmtrtc.so` FatBin JIT + `mcc` fallback + `mtgpu-early-inline-all=false` fix + `torch_musa`/`torchada` zero-copy) |
 | **MjLab MUSA Patch (1..8 GPU)** | `sim_integration/patches/mjlab-v1.5.3-musa-headless.patch` | Headless MUSA + multi-GPU MCCL patch for `mjlab 1.5.3` (zero-fuzz dry-run verified) |
-| **Track 1: Pure-GPU Batch Vision** | `sim_integration/vision/musa_batch_camera.py`, `verify_vision_s5000.py`, `samples/*.png` | Zero-EGL `MusaBatchCamera` + `MusaLidarSensor` + `MjlabVisionWrapper` (`depth`, `normal`, `seg_geom_id`, `rgb`, `rgbd_chw` zero-copy PyTorch tensors) |
+| **ELF ABI & Spill Auditor** | `sim_integration/audit_mubin_abi.py` | Pure-stdlib `MTGPU` `.note` + `llvm-nm -C` auditor for `mp_31` non-inlined `bool`/pointer ABI & register-spill checks |
+| **Track 1: Pure-GPU Batch Vision** | `sim_integration/vision/{musa_bvh_raycast.mu,musa_batch_camera.py,build_vision_kernel.sh,verify_vision_s5000.py}` | Native `mp_31` zero-spill SMEM-BVH2 (`priv=0 B`) `MusaBatchCamera` + `MusaLidarSensor` + `MjlabVisionWrapper` (**118,896 FPS** G1 `64×64`, automatic Warp fallback) |
 | **Track 2: Multi-GPU MCCL RL** | `sim_integration/distributed/launch_s5000_dist.sh`, `verify_dist_rl_s5000.py` | 1/2/4/8-GPU fail-fast MCCL launcher + sync/convergence/scaling verification suite |
 | **Track 3: Packaging & Viser 3D** | `sim_integration/packaging/build_warp_musa_wheel.sh`, `run_viser_s5000.py`, `verify_viser_s5000.py` | Reproducible wheel builder + headless remote Viser (`mjviser`) 3D browser viewer |
+| **Track 4: PBR Replicator Bridge** | `sim_integration/replicator/{export_trajectory.py,render_cycles_musa.py,verify_replicator_s5000.py,samples/}` | Optional `s5000-sim-lab → Hsch22/cycles_musa` photorealistic PBR path-tracing bridge (OIDN RGB `77.78 dB`, 32-bit `IndexOB` `99.9996%`, `1.0 μm` depth) |
 | **Multi-Task RL Media Pack** | `sim_integration/media/{go1,g1,cartpole_yam}/` | End-to-end trained policy rollouts (H.264 MP4s, GIFs, hero PNGs, 4-panel RGB/Depth/Normal/Seg videos, curves & JSON metrics) across 4 robot morphologies |
 | **Setup, Smoke & Bench** | `sim_integration/setup_s5000_sim.sh`, `run_mjlab_s5000_smoke.py`, `bench_mjlab_s5000.py`, `SIM_COMPAT_AUDIT.md` | Turnkey isolated overlay venv installer (auto-installs prebuilt `.whl`), parity/PPO smoke & benchmarks |
 
@@ -100,10 +102,12 @@ ssh -L 8085:127.0.0.1:8085 <user>@<s5000-host>
 | Model | DOFs / Meshes | Contacts | Max `qpos` Abs Error | Max `qvel` Abs Error | Status |
 |---|---|---:|---:|---:|---|
 | Cartpole (30 steps) | `nq=2, nv=2` / 0 | 30 | `5.15e-9` | `2.76e-7` | **PASS** |
-| Humanoid (30 steps) | `nq=28, nv=27` / 0 | 30 | `1.16e-6` | `2.43e-5` | **PASS** |
-| Unitree G1 (30 steps, `nconmax=128, njmax=256`) | `nq=36, nv=35` / **35** | 22 | `5.55e-7`–`4.50e-6` | `2.22e-5`–`1.37e-4` | **PASS** |
+| Humanoid (30 steps) | `nq=28, nv=27` / 0 | 30 | `1.03e-6` | `2.43e-5` | **PASS** |
+| Unitree G1 (30 steps, `nconmax=128, njmax=256`) | `nq=36, nv=35` / **35** | 22 | `5.24e-7`–`2.17e-6` | `2.03e-5`–`7.30e-5` | **PASS** |
 | 16-world Randomized Humanoid (30 steps) | 16 parallel worlds | 2,554 | `5.45e-6` | `3.79e-4` | **PASS** |
 | 16-world Randomized Unitree G1 (30 steps) | 16 parallel worlds | 4,793 | `6.66e-6` | `7.01e-4` | **PASS** |
+| **Soft-Body Flex (`multiflex.xml`, 20 steps)** | `nflex=3` (`collision_flex`) | — | **`1.65e-6`** | `2.07e-4` | **PASS** |
+| **Unmodified YAM (`Mjlab-Lift-Cube-Yam`, 512 envs)** | default `BOX-BOX`/`CAPSULE-BOX` | `max_nacon=2189` | 350+ steps (`verify_cuda=True`) | **0 crashes** (`19.7 s` cold JIT, **15.1× faster**) | **PASS** |
 
 ### 3.2 Multi-GPU MCCL Scaling (1 → 2 → 4 → 8 MTT S5000 GPUs)
 
@@ -125,16 +129,25 @@ ssh -L 8085:127.0.0.1:8085 <user>@<s5000-host>
 | 4 (PPO) | 2,048 | 89.60 s | 21,942.3 | 109,711.5 | `0.0262 → 0.0500 (max)` | `0.0 / 0.0` |
 | **8 (PPO)** | **4,096** | **89.31 s** | **44,030.7** | **220,153.7** | **`0.0262 → 0.0500 (max)`** | **`0.0 / 0.0`** |
 
-### 3.3 Zero-EGL Pure-GPU Batched Vision & LiDAR (`MusaBatchCamera` on S5000)
+### 3.3 Zero-EGL Pure-GPU Batched Vision & LiDAR (`MusaBatchCamera` Native `mp_31` Zero-Spill SMEM-BVH2)
 
-- **CPU `mujoco.mj_ray` Geometric Ground-Truth Parity** (`nworld=8`, Cartpole + Unitree G1 35 meshes + non-square `48×80` Neon adversarial check): **100.000% Geom-ID exact match**, non-grazing depth error **`9.56e-6 m`–`2.61e-5 m`**, unit normal error `< 1.8e-7`.
+- **Architecture** (`sim_integration/vision/musa_bvh_raycast.mu`, informed by [Hsch22/cycles_musa](https://github.com/Hsch22/cycles_musa)): Transposed shared-memory BVH traversal stack (`smem_stack[sp * 128 + threadIdx.x]`, **`priv = 0 B`**, `91–105` regs, `33.3%–41.7%` occupancy across all 6 kernels), 64B cache-line-aligned `PackedBVH2Node` + pre-edge `PackedTri` (393K Unitree G1 tris = `33.7 MB`, fits inside S5000's 60 MB L2), 2D `16×8` ray-coherent tiling, single-pass inline backface culling, and automatic Warp fallback.
+- **CPU `mujoco.mj_ray` Geometric Ground-Truth Parity** (`nworld=8`, Cartpole + Unitree G1 35 meshes + non-square `48×80` + mixed primitives/meshes + LiDAR): **99.997%–100.000% Geom-ID match**, non-grazing depth error **`6.04e-6 m`–`2.94e-5 m`**, unit normal error `< 1.8e-7`.
 - **Zero-Copy PyTorch `nn.Conv2d` + Adam on Shared MUSA Stream** (20 steps, zero host sync): `data_ptr() == wp_array.ptr`, **`stream_race_max_diff = 0.0`**, finite grads & weights updated.
-- **Batched RGB-D + Normal + Seg + CHW Throughput (Single S5000, incl. live BVH refit)**:
-  - **Unitree G1 (35 meshes)**: `64×64` @ `n=256` → **4,630.5 FPS** (`19.0 MPix/s`); `128×128` @ `n=256` → **1,016.8 FPS**.
-  - **Cartpole (primitives)**: `64×64` @ `n=256` → **47,990.7 FPS** (`196.6 MPix/s`).
-- Rendered Unitree G1 sample PNGs saved under `sim_integration/vision/samples/` (`g1_rgb.png`, `g1_depth.png`, `g1_normal.png`, `g1_segmentation.png`, plus ego-centric `g1_ego_*.png`).
+- **Batched RGB-D + Normal + Seg + CHW & LiDAR Throughput (Single S5000, incl. live BVH refit)**:
+  - **Unitree G1 (35 meshes, 393K tris) `64×64 @ B=256`**: **`118,896 FPS`** (`2.15 ms`, `487.0 MPix/s`) — **`25.6×`** vs v1 Warp (`4,639 FPS`) and **`7.86×`** vs v2 `0006`-optimized Warp (`17.07 ms`)!
+  - **Unitree G1 (35 meshes) `128×128 @ B=256`**: **`26,208 FPS`** (`9.77 ms`, `429.4 MPix/s`) — **`25.7×`** vs v1 Warp (`1,020 FPS`) / **`7.33×`** vs v2 Warp!
+  - **Cartpole (primitives) `64×64 @ B=256`**: **`786,502 FPS`** (`0.33 ms`, `3.22 GPix/s`, **`16.1×`** vs v1 Warp).
+  - **LiDAR `spherical_16x16` (`B=512 × 256 rays`)**: **`1,055,670 scans/s`** (`270.3 MRays/s`, **`12.8×`**).
 
-### 3.4 Multi-Morphology End-to-End RL Showcase (`sim_integration/media/`)
+### 3.4 Photorealistic PBR Replicator Bridge (`s5000-sim-lab → Hsch22/cycles_musa`)
+
+Optional headless Blender 4.5.3 LTS Cycles GPU path-tracing bridge ([sim_integration/replicator/](sim_integration/replicator/README.md)) turning `mjlab` GPU rollouts into photorealistic synthetic data (OIDN RGB + 32-bit `IndexOB` + 32-bit Depth) with zero Omniverse/OptiX:
+- **Unitree G1 (35 meshes) GPU vs CPU Cycles Parity (`640×360, 16 spp`)**: Raw RGB PSNR **`77.78 dB`**, OIDN RGB **`76.40 dB`**, 32-bit `IndexOB` exact match **`99.9996%`** (`230,399 / 230,400 px`), 32-bit Depth MAE **`1.0 μm`**.
+- **1× S5000 Multi-Process Scaling (`N=4`)**: **`2.645 steady FPS`** (`1.53×` vs 16T CPU) using only **`5.83%` VRAM (`+4,778 MiB`)**; `960×540 @ 64 spp` hero PBR frame in **`2.03 s`**.
+- Verified samples saved under `sim_integration/replicator/samples/` (`g1_pbr_beauty.png`, `g1_pbr_vs_fast_compare.png`, `g1_pbr_passes.png`, `g1_pbr_showcase.mp4`).
+
+### 3.5 Multi-Morphology End-to-End RL Showcase (`sim_integration/media/`)
 
 All rollouts below were trained natively on MTT S5000 and rendered 100% headlessly via `MusaBatchCamera` (zero EGL/Vulkan):
 
@@ -145,9 +158,9 @@ All rollouts below were trained natively on MTT S5000 and rendered 100% headless
 | **Cartpole Balance & Swingup** (`Mjlab-Cartpole-{Balance,Swingup}`) | 1× S5000 · `1,024 envs × 100/180 iters` | **11,626 / 11,402 env FPS** | Balance: `0.0171 → 0.0500` (**99.98%** of max); Swingup: `0.00034 → 0.04304` (**127.5×**, full swing-up & balance) | `sim_integration/media/cartpole_yam/` |
 | **YAM 6-DOF Manipulator** (`Mjlab-Lift-Cube-Yam`) | 1× S5000 · `512 envs × 220 iters` (`2.70M steps`) | **3,471.5 env FPS** | Eval reward `0.0102 → 0.0205` (**2.01×**; train `-0.0049 → +0.0204`), reaches & tracks cube smoothly (reaching phase; analytic `SPHERE-BOX` fingertip contact config) | `sim_integration/media/cartpole_yam/yam_lift_cube_*` |
 
-### 3.5 Prebuilt Wheel & Headless Viser 3D Viewer
+### 3.6 Prebuilt Wheel & Headless Viser 3D Viewer
 
-- **Wheel (`8.52 MiB`, `SHA-256: a56ad24023ca14576cefe23d0cae96d591770da76efd74894990abe585e5f2b5`)**: Fresh-venv `env -u PYTHONPATH -u LD_LIBRARY_PATH` `pip check` zero missing `warp-lang`, cold JIT `saxpy` + `cuBQL` `wp.Mesh` + 3-model physics parity PASS.
+- **Wheel (`8.96 MiB`, `SHA-256: dbf53500071f0c9b77415732af9814d759fae22cea43d4b1ce2825f495157839`)**: Fresh-venv `env -u PYTHONPATH -u LD_LIBRARY_PATH` `pip check` zero missing `warp-lang`, 701 `RECORD` entries verified, `0` stray `.o`/`.a`/`.pyc`, cold JIT `saxpy` + `cuBQL` `wp.Mesh` + unmodified YAM + `collision_flex` + 3-model rigid parity PASS. *(When upgrading from an older wheel, clear `WARP_CACHE_PATH` so the new `0006` compiler flags take effect.)*
 - **Headless Viser (`mjviser`)**: Verified on `Mjlab-Velocity-Flat-Unitree-G1` (`35 meshes`, `42` mesh groups / `768` instances @ 16 envs) and `Cartpole` — binds `127.0.0.1` by default, serves HTTP 200 Viser frontend, streams live GPU poses cleanly with zero EGL/X11.
 
 ---
@@ -155,9 +168,8 @@ All rollouts below were trained natively on MTT S5000 and rendered 100% headless
 ## 4. Production Tips & Known Limitations (MUSA 5.2.0 / `5.2.0-server`)
 
 1. **Long-run stability & +39.5% speedup — disable Warp MUSA mempools**: Set `wp.config.enable_mempools_at_init = False` (or `wp.set_mempool_enabled(dev, False)`) before `wp.init()` for 200–500+ iteration RL runs. On MUSA 5.2.0 this eliminates `musaMallocAsync` host/VRAM growth (~35 MB/iter) and boosts 4-GPU Unitree G1 steady throughput from `4,268` to **`5,955.4 env FPS`**.
-2. **Soft-body `collision_flex` compiler hang**: MUSA 5.2 `mtcc`/`libmtrtc.so` (LLVM 14 backend) hangs compiling `mujoco_warp._src.collision_flex`. Rigid-body simulation and all Cartpole / Humanoid / Unitree Go1 & G1 / YAM RL & vision workflows do not invoke `collision_flex` and are unaffected.
-3. **YAM `ccd_kernel` `BOX-BOX`/`CAPSULE-BOX` intermittent Error 700**: In `Mjlab-Lift-Cube-Yam`, non-fingertip `BOX-BOX`/`CAPSULE-BOX` pairs against the cube can trigger intermittent `CUDA error 700` inside `mujoco_warp`'s `ccd_kernel` on MUSA 5.2. Retaining analytic `SPHERE-BOX` contacts on the 12 fingertip spheres plus arm-ground analytic contacts runs 220+ iterations with zero crashes.
-4. **Large MUSA Graph replay throughput**: `wp.ScopedCapture(force_module_load=False)` captures and replays bit-exactly (`0.0` diff vs eager), but large `mjwarp.step` graphs replay ~4.2× slower than eager dispatch on MUSA 5.2; `mjlab` therefore keeps `use_cuda_graph = False` and `graph_conditional = False` by default.
-5. **Headless server image**: MUSA `5.2.0-server` ships without EGL/Vulkan ICD — use `MUJOCO_GL=disable` with `MusaBatchCamera` (pure MUSA Compute vision) and `run_viser_s5000.py` (remote browser 3D visualization).
-6. **Python 3.10 vendor Torch lock**: Tied to `mujoco==3.10.0`, `mujoco-warp==3.10.0.3`, `mjlab==1.5.3`, `rsl-rl-lib==5.4.0`, `numpy==1.26.4` until a Python 3.11 `torch_musa` wheel is available.
-7. **CPU JIT**: Built with `--no-standalone` (GPU MUSA JIT enabled; `warp-clang` CPU kernel JIT omitted).
+2. **Clear `WARP_CACHE_PATH` after upgrading `warp-musa`**: Patch `0006` (`-mllvm -mtgpu-early-inline-all=false -mllvm -simplifycfg-hoist-common=false -mllvm -mtgpu-max-attr-reg=8` + MUSA device `always_inline`) fixes BOTH the unmodified YAM `ccd_kernel` Error 700 (`15.1×` faster cold JIT) and the `collision_flex` soft-body compiler hang (`26.9 s` cold compile, `1.65e-6` parity). Clear any stale `WARP_CACHE_PATH` from earlier wheels to guarantee recompilation with the new flags.
+3. **Large MUSA Graph replay throughput**: `wp.ScopedCapture(force_module_load=False)` captures and replays bit-exactly (`0.0` diff vs eager), but large `mjwarp.step` graphs replay ~4.2× slower than eager dispatch on MUSA 5.2; `mjlab` therefore keeps `use_cuda_graph = False` and `graph_conditional = False` by default.
+4. **Headless server image**: MUSA `5.2.0-server` ships without EGL/Vulkan ICD — use `MUJOCO_GL=disable` with `MusaBatchCamera` (pure MUSA Compute vision), `sim_integration/replicator/` (`cycles_musa` photorealistic PBR), and `run_viser_s5000.py` (remote browser 3D visualization).
+5. **Python 3.10 vendor Torch lock**: Tied to `mujoco==3.10.0`, `mujoco-warp==3.10.0.3`, `mjlab==1.5.3`, `rsl-rl-lib==5.4.0`, `numpy==1.26.4` until a Python 3.11 `torch_musa` wheel is available.
+6. **CPU JIT**: Built with `--no-standalone` (GPU MUSA JIT enabled; `warp-clang` CPU kernel JIT omitted).

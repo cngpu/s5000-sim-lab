@@ -66,6 +66,7 @@ tar -C "${WARP_SRC}" \
 WARP_SO="${STAGE_DIR}/warp/bin/warp.so"
 if [[ "${REBUILD_NATIVE}" == "1" || ! -f "${WARP_SO}" ]]; then
   echo "[2/5] Building native warp-musa (${WP_MUSA_ARCH})..."
+  mkdir -p "${STAGE_DIR}/warp/bin"
   (
     cd "${STAGE_DIR}"
     export MUSA_HOME WP_MUSA_ARCH

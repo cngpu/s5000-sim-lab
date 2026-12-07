@@ -179,6 +179,21 @@ def run_parity_suite(device: str) -> dict[str, Any]:
             ),
         },
         {
+            "name": "g1_35meshes_nonsquare_48x80_nworld8",
+            "model_fn": _load_g1_model,
+            "is_g1": True,
+            "scale": 0.35,
+            "cam_kwargs": dict(
+                width=80,
+                height=48,
+                fovy=52.0,
+                pos=(2.1, -1.1, 1.30),
+                lookat=(0.0, 0.0, 0.72),
+                geom_groups=(0, 1, 2),
+                max_dist=50.0,
+            ),
+        },
+        {
             "name": "g1_35meshes_ego_torso_nworld8",
             "model_fn": _load_g1_model,
             "is_g1": True,
@@ -596,14 +611,108 @@ def run_visual_policy_e2e(device: str) -> dict[str, Any]:
 
 
 def run_benchmarks(device: str) -> dict[str, Any]:
-    """Benchmark batched camera rendering and LiDAR throughput on S5000 GPU 0."""
+    """Benchmark batched camera rendering and LiDAR throughput on S5000 (plus Warp vs Native A/B)."""
     import mujoco
     import mujoco_warp as mjw
     import warp as wp
     from musa_batch_camera import MusaBatchCamera, MusaLidarSensor
 
-    print("\n=== [3/4] Batched Throughput Benchmarks (S5000 GPU 0) ===", flush=True)
-    bench: dict[str, Any] = {"camera": [], "lidar": []}
+    print("\n=== [3/4] Batched Throughput Benchmarks & A/B Comparison (Warp vs Native mp_31) ===", flush=True)
+    bench: dict[str, Any] = {"camera": [], "lidar": [], "ab_comparison": []}
+
+    # Back-to-back A/B benchmark (Pure-Warp baseline vs Native mp_31 SMEM-BVH2) with refit vs ray breakdown.
+    ab_cases = [
+        (
+            "Unitree-G1 (35 meshes)",
+            _load_g1_model,
+            dict(pos=(2.0, -1.2, 1.35), lookat=(0.0, 0.0, 0.72), geom_groups=(0, 1, 2)),
+            [(64, 256), (128, 256)],
+        ),
+        (
+            "Cartpole (primitives)",
+            _load_cartpole_model,
+            dict(pos=(0.0, -3.2, 0.6), lookat=(0.0, 0.0, 0.3), geom_groups=(0, 1, 2)),
+            [(64, 256)],
+        ),
+    ]
+    print("  --- Back-to-Back A/B Breakdown (Pure-Warp vs Native mp_31 SMEM-BVH2) ---", flush=True)
+    for scene_name, model_fn, cam_pose, res_nworld_list in ab_cases:
+        mjm = model_fn()
+        mjd = mujoco.MjData(mjm)
+        mujoco.mj_forward(mjm, mjd)
+        for res, nworld in res_nworld_list:
+            with wp.ScopedDevice(device):
+                m_gpu = mjw.put_model(mjm)
+                m_gpu.opt.graph_conditional = False
+                d_gpu = mjw.put_data(mjm, mjd, nworld=nworld, nconmax=64, njmax=128)
+                mjw.forward(m_gpu, d_gpu)
+
+                ab_entry: dict[str, Any] = {
+                    "scene": scene_name,
+                    "resolution": f"{res}x{res}",
+                    "nworld": nworld,
+                }
+                for bk in ("warp", "native"):
+                    cam = MusaBatchCamera(
+                        mjm,
+                        nworld=nworld,
+                        width=res,
+                        height=res,
+                        fovy=50.0,
+                        device=device,
+                        backend=bk,
+                        **cam_pose,
+                    )
+                    for _ in range(5):
+                        cam.render(m_gpu, d_gpu, refit_bvh=True)
+                    wp.synchronize()
+
+                    iters_refit = 30
+                    t0 = perf_counter()
+                    for _ in range(iters_refit):
+                        cam.scene_bvh.refit(m_gpu, d_gpu)
+                    wp.synchronize()
+                    refit_ms = 1000.0 * (perf_counter() - t0) / iters_refit
+
+                    iters = 20 if (bk == "warp" and res == 128) else 40
+                    t0 = perf_counter()
+                    for _ in range(iters):
+                        cam.render(m_gpu, d_gpu, refit_bvh=False)
+                    wp.synchronize()
+                    ray_ms = 1000.0 * (perf_counter() - t0) / iters
+
+                    t0 = perf_counter()
+                    for _ in range(iters):
+                        cam.render(m_gpu, d_gpu, refit_bvh=True)
+                    wp.synchronize()
+                    total_ms = 1000.0 * (perf_counter() - t0) / iters
+
+                    ab_entry[bk] = {
+                        "backend": cam.active_backend,
+                        "refit_ms": round(refit_ms, 3),
+                        "ray_shade_ms": round(ray_ms, 3),
+                        "total_ms": round(total_ms, 3),
+                        "fps": round(nworld * 1000.0 / total_ms, 1),
+                        "mpix_per_sec": round((nworld * res * res) / (total_ms * 1e3), 1),
+                    }
+                ab_entry["speedup_total"] = round(
+                    ab_entry["warp"]["total_ms"] / max(ab_entry["native"]["total_ms"], 1e-6), 2
+                )
+                ab_entry["speedup_ray_shade"] = round(
+                    ab_entry["warp"]["ray_shade_ms"] / max(ab_entry["native"]["ray_shade_ms"], 1e-6), 2
+                )
+                bench["ab_comparison"].append(ab_entry)
+                w_r = ab_entry["warp"]
+                n_r = ab_entry["native"]
+                print(
+                    f"  A/B | {scene_name:22s} | {res:3d}x{res:<3d} B={nworld:3d} | "
+                    f"Warp: {w_r['total_ms']:7.3f} ms ({w_r['fps']:8.1f} FPS, refit={w_r['refit_ms']:.3f} ray={w_r['ray_shade_ms']:.3f}) -> "
+                    f"Native: {n_r['total_ms']:6.3f} ms ({n_r['fps']:9.1f} FPS, refit={n_r['refit_ms']:.3f} ray={n_r['ray_shade_ms']:.3f}) | "
+                    f"Speedup={ab_entry['speedup_total']:.2f}x (ray {ab_entry['speedup_ray_shade']:.2f}x)",
+                    flush=True,
+                )
+
+    print("  --- Full Batch Sweep (Active Default Backend) ---", flush=True)
 
     scenes = [
         (
@@ -731,6 +840,7 @@ def run_benchmarks(device: str) -> dict[str, Any]:
             row = {
                 "scene": "Unitree-G1 (35 meshes)",
                 "mode": mode_name,
+                "backend": lidar.active_backend,
                 "nworld": nworld_l,
                 "num_rays": lidar.num_rays,
                 "ms_per_batch": round(ms_batch, 3),
@@ -740,7 +850,69 @@ def run_benchmarks(device: str) -> dict[str, Any]:
             bench["lidar"].append(row)
             print(
                 f"  LIDAR | {mode_name:18s} | B={nworld_l} x {lidar.num_rays} rays | "
-                f"{ms_batch:7.3f} ms/batch | {scans_s:10.1f} scans/s | {mrays_s:6.2f} MRays/s",
+                f"{ms_batch:7.3f} ms/batch | {scans_s:10.1f} scans/s | {mrays_s:6.2f} MRays/s ({lidar.active_backend})",
+                flush=True,
+            )
+
+        # Back-to-back LiDAR A/B (Warp vs Native) on spherical_16x16 & height_scan_16x16
+        bench["lidar_ab"] = []
+        for mode_name, ctor_kwargs in (
+            (
+                "spherical_16x16",
+                dict(
+                    kind="spherical",
+                    num_channels=16,
+                    num_azimuth=16,
+                    vfov_deg=(-25.0, 20.0),
+                    body="torso_link",
+                    alignment="body",
+                    mount_pos=(0.12, 0.0, 0.25),
+                    body_exclude="torso_link",
+                    geom_groups=(0, 1, 2),
+                ),
+            ),
+            (
+                "height_scan_16x16",
+                dict(
+                    kind="height_scan",
+                    grid_size=(1.6, 1.2),
+                    grid_shape=(16, 16),
+                    body="pelvis",
+                    alignment="yaw",
+                    body_exclude="pelvis",
+                    geom_groups=(0, 1, 2),
+                ),
+            ),
+        ):
+            ab_l: dict[str, Any] = {"mode": mode_name, "nworld": nworld_l, "num_rays": 256}
+            for bk in ("warp", "native"):
+                kw = dict(ctor_kwargs)
+                kind = kw.pop("kind")
+                sensor = (
+                    MusaLidarSensor.spherical(mjm, nworld=nworld_l, device=device, backend=bk, **kw)
+                    if kind == "spherical"
+                    else MusaLidarSensor.height_scan(mjm, nworld=nworld_l, device=device, backend=bk, **kw)
+                )
+                for _ in range(5):
+                    sensor.scan(m_gpu, d_gpu, refit_bvh=True)
+                wp.synchronize()
+                iters_l = 40
+                t0 = perf_counter()
+                for _ in range(iters_l):
+                    sensor.scan(m_gpu, d_gpu, refit_bvh=True)
+                wp.synchronize()
+                ms_tot = 1000.0 * (perf_counter() - t0) / iters_l
+                ab_l[bk] = {
+                    "ms_per_batch": round(ms_tot, 3),
+                    "scans_per_sec": round(nworld_l * 1000.0 / ms_tot, 1),
+                    "mrays_per_sec": round((nworld_l * 256) / (ms_tot * 1e3), 2),
+                }
+            ab_l["speedup_total"] = round(ab_l["warp"]["ms_per_batch"] / max(ab_l["native"]["ms_per_batch"], 1e-6), 2)
+            bench["lidar_ab"].append(ab_l)
+            print(
+                f"  LIDAR A/B | {mode_name:18s} | B={nworld_l}x256 | "
+                f"Warp: {ab_l['warp']['ms_per_batch']:.3f} ms -> Native: {ab_l['native']['ms_per_batch']:.3f} ms | "
+                f"Speedup={ab_l['speedup_total']:.2f}x",
                 flush=True,
             )
 
@@ -887,6 +1059,19 @@ def main() -> None:
     print(f"S5000 Vision Verification on {device} | torch={torch.__version__} | warp={wp.__version__}")
 
     report: dict[str, Any] = {"device": device}
+    from musa_batch_camera import get_native_kernel_stats
+
+    native_stats = get_native_kernel_stats()
+    if native_stats is not None:
+        report["native_kernel_stats"] = native_stats
+        print("\n=== Native mp_31 SMEM-BVH Kernel Stats ===", flush=True)
+        for kname, kst in native_stats.items():
+            print(
+                f"  {kname:24s}: regs={kst['regs']:3d} | priv={kst['priv_bytes']:3d} B | "
+                f"smem={kst['smem_bytes']:6d} B | blocks/SM={kst['active_blocks_per_sm']:2d} | "
+                f"occ={kst['occupancy_pct']:5.1f}%",
+                flush=True,
+            )
     report["parity"] = run_parity_suite(device)
     report["visual_policy_e2e"] = run_visual_policy_e2e(device)
     if not args.skip_bench:
