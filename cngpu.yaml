@@ -1,0 +1,27 @@
+schema_version: cngpu-manifest/v1
+name: s5000-sim-lab
+repo: https://github.com/cngpu/s5000-sim-lab
+hardware: mtt-s5000
+status: verified
+summary: Open-source GPU robotics simulation & embodied RL stack on MTT S5000 (warp-musa -> mujoco_warp -> mjlab, 118,896 FPS native mp_31 SMEM-BVH2 vision, 8-GPU MCCL PPO, optional cycles_musa PBR Replicator bridge).
+scope:
+  - robotics
+  - gpu-physics
+  - rl
+  - vision
+  - multi-gpu
+  - 3d-visualization
+frameworks:
+  - Warp
+  - MuJoCo Warp
+  - MjLab
+  - RSL-RL
+  - Viser
+  - Blender Cycles
+capabilities:
+  python_package: warp
+  env_enable: MUJOCO_GL=disable
+  unlocks_commands:
+    - cngpu inspect-elf (audit Warp MUSA cache & MusaBatchCamera mp_31 fatbins)
+    - cngpu run --disable-egl --clean-warp-cache (safe isolated multi-GPU robotics rollouts)
+    - cngpu verify-media (programmatic gate for headless rollout MP4/GIF/PNG outputs)
