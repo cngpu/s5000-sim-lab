@@ -25,3 +25,34 @@ capabilities:
     - cngpu inspect-elf (audit Warp MUSA cache & MusaBatchCamera mp_31 fatbins)
     - cngpu run --disable-egl --clean-warp-cache (safe isolated multi-GPU robotics rollouts)
     - cngpu verify-media (programmatic gate for headless rollout MP4/GIF/PNG outputs)
+    - cngpu cap (exposes warp-musa wheel, MusaBatchCamera, multi-GPU RL, PBR Replicator, Viser)
+provides:
+  - id: s5000-warp-wheel
+    name: Prebuilt Native warp-musa Wheel + MuJoCo Warp Stack
+    tasks: [robotics, physics, warp, mujoco, mjlab, simulation, soft-body]
+    repo_path: dist/warp_lang-1.21.0.dev0+musa52.mp31-py3-none-manylinux_2_35_x86_64.whl
+    python_module: warp
+    verify_cmd: python3 sim_integration/run_mjlab_s5000_smoke.py
+  - id: s5000-batch-camera
+    name: Zero-EGL Native mp_31 SMEM-BVH2 Batch Camera & LiDAR (MusaBatchCamera)
+    tasks: [vision, batch-camera, camera, lidar, raycast, bvh, robotics, rl, headless]
+    repo_path: sim_integration/vision
+    python_module: sim_integration.vision.musa_batch_camera
+    verify_cmd: python3 sim_integration/vision/verify_vision_s5000.py
+  - id: s5000-dist-rl
+    name: Multi-GPU MCCL Robotics RL Launcher (launch_s5000_dist.sh)
+    tasks: [rl, ppo, multi-gpu, mccl, robotics, mjlab, rsl-rl, distributed]
+    repo_path: sim_integration/distributed
+    verify_cmd: python3 sim_integration/distributed/verify_dist_rl_s5000.py
+  - id: s5000-pbr-replicator
+    name: Photorealistic PBR Replicator Bridge (mjlab -> cycles_musa)
+    tasks: [pbr, replicator, synthetic-data, rendering, blender, cycles, robotics, headless]
+    repo_path: sim_integration/replicator
+    python_module: sim_integration.replicator
+    verify_cmd: python3 sim_integration/replicator/verify_replicator_s5000.py
+  - id: s5000-viser-3d
+    name: Headless Browser 3D Robotics Viewer (Viser / mjviser)
+    tasks: [visualization, 3d-viewer, viser, headless, robotics, debugging]
+    repo_path: sim_integration/packaging/run_viser_s5000.py
+    python_module: viser
+    verify_cmd: python3 sim_integration/packaging/verify_viser_s5000.py
