@@ -1,5 +1,7 @@
 # S5000 Native Robotics Simulation & RL Platform (`warp-musa` → `mujoco_warp` → `mjlab`)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 > **CNGPU Ecosystem:** [cngpu.org](https://cngpu.org) · Canonical cards, errata & baselines in [`cngpu/cngpu-data`](https://github.com/cngpu/cngpu-data) · Unified agent CLI in [`cngpu/cngpu-kit`](https://github.com/cngpu/cngpu-kit)
 
 Full-featured open-source GPU robotics simulation, batched zero-EGL vision rendering, multi-GPU MCCL RL training, and remote 3D visualization platform on **Moore Threads MTT S5000 (`mp_31`, MUSA 5.2.0)** — built without closed-source NVIDIA Omniverse/OptiX/PhysX binaries.
