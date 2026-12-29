@@ -1,0 +1,3526 @@
+{
+  "platform": {
+    "gpu": "MTT S5000",
+    "arch": "mp_31",
+    "musa": "5.2.0",
+    "python": "3.10.12",
+    "single_gpu": 0,
+    "distributed_gpus": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "launcher_mode": "isolated",
+    "warp_mempools_training": false,
+    "notes": "Primary A/B on GPU 0. See gpu_ids for individual regression runs."
+  },
+  "versions": {
+    "torch": "2.11.0.post2",
+    "torch_musa": "2.11.0.post2",
+    "torchada": "0.1.83",
+    "ektro-lang": "1.0.0",
+    "mujoco-ektro": "3.10.0",
+    "mujoco-warp": "3.10.0.3",
+    "mujoco": "3.10.0",
+    "warp-lang": "1.21.0.dev0+musa52.mp31",
+    "mjlab": "1.5.3",
+    "rsl-rl-lib": "5.4.0",
+    "gymnasium-robotics": "1.4.2",
+    "tensordict": "0.15.6"
+  },
+  "metrics": {
+    "wall_s": "Synchronized runner.learn including iteration 1, or timed simulation loop",
+    "steady_s": "runner.learn after iteration 1",
+    "mean_reward": "Mean per policy step over environments and ranks in each iteration",
+    "used_mib": "Device total minus free at end of timed loop, including other allocations, in MiB",
+    "torch_peak_mib": "Peak torch allocator bytes / 2^20 during learning by rank",
+    "phys_fps": "Aggregate physics world-steps/s",
+    "env_fps": "Aggregate policy transitions/s",
+    "profile": "Host inclusive total_ms and nested-call-exclusive self_ms, in a separate instrumented run. Queued work appears at waits.",
+    "contact": "nacon is the packed global count. Digit contacts require a cube pair and an active constraint. Minima include all physics steps, and distinct digits are checked per world."
+  },
+  "hand": {
+    "asset": "gymnasium_robotics/envs/assets/hand/reach.xml",
+    "nv": 24,
+    "nu": 20,
+    "ntendon": 44,
+    "disableflags": [
+      "multiccd",
+      "nativeccd"
+    ],
+    "timestep_s": 0.002,
+    "iterations": 20,
+    "integrator": "implicitfast",
+    "nconmax": 64,
+    "njmax": 256,
+    "throughput_warmup_steps": 10,
+    "ppo_task": "joint posture tracking",
+    "episode_steps": 96
+  },
+  "hand_contact": {
+    "asset": "gymnasium_robotics/envs/assets/hand/manipulate_block.xml",
+    "removed_body": "target (visual goal only)",
+    "nq": 31,
+    "nv": 30,
+    "nu": 20,
+    "timestep_s": 0.002,
+    "solver": "Newton",
+    "integrator": "implicitfast",
+    "iterations": 20,
+    "disableflags": [
+      "multiccd",
+      "nativeccd",
+      "island"
+    ],
+    "nconmax": 64,
+    "njmax": 256,
+    "cpu_pinch_steps": 45,
+    "throughput_warmup_steps": 8,
+    "throughput_steps": 64,
+    "episode_length": 16,
+    "goal_x_rad": 0.18,
+    "training_start": "same loaded grasp, no randomized episode lengths",
+    "evaluation": "deterministic, one episode before and after PPO, excluded from training wall time",
+    "limitations": "Oriented box vs box contacts are missing in the Ektro 3.10.0 primitive. Pinch parity covers finger capsules vs cube, not a palm-supported grasp."
+  },
+  "runs": [
+    {
+      "backend": "ektro",
+      "test": "unit",
+      "results": {
+        "bitwise_matches": [
+          {
+            "reset": 0,
+            "remaining_contacts": 5120
+          },
+          {
+            "reset": 256,
+            "remaining_contacts": 2560
+          },
+          {
+            "reset": 1,
+            "remaining_contacts": 5110
+          },
+          {
+            "reset": 511,
+            "remaining_contacts": 10
+          },
+          {
+            "reset": 512,
+            "remaining_contacts": 0
+          }
+        ],
+        "columns": [
+          "dist",
+          "pos",
+          "frame",
+          "includemargin",
+          "friction",
+          "solref",
+          "solreffriction",
+          "solimp",
+          "dim",
+          "geom",
+          "efc_address",
+          "worldid",
+          "type",
+          "geomcollisionid",
+          "nacon",
+          "nefc",
+          "ids",
+          "qpos",
+          "qvel",
+          "ctrl",
+          "time"
+        ],
+        "material_rebind": true,
+        "recapture": true,
+        "eager_fallback": true
+      },
+      "gpu_ids": [
+        1
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "parity",
+      "results": [
+        {
+          "task": "Mjlab-Cartpole-Balance",
+          "nv": 2,
+          "nu": 1,
+          "nworld": 4,
+          "steps": 8,
+          "graph": true,
+          "partial_reset": true,
+          "max_abs_qpos": 1.899530706339636e-10,
+          "max_abs_qvel": 6.3877426681457905e-09
+        },
+        {
+          "task": "Mjlab-Velocity-Flat-Unitree-G1",
+          "nv": 35,
+          "nu": 29,
+          "nworld": 4,
+          "steps": 8,
+          "graph": true,
+          "partial_reset": true,
+          "max_abs_qpos": 9.882490958901258e-08,
+          "max_abs_qvel": 8.602442635107302e-06
+        },
+        {
+          "task": "ShadowHand",
+          "nv": 24,
+          "nu": 20,
+          "nworld": 4,
+          "steps": 8,
+          "graph": true,
+          "partial_reset": true,
+          "max_abs_qpos": 9.205822276356357e-10,
+          "max_abs_qvel": 7.555737779885163e-08
+        }
+      ],
+      "gpu_ids": [
+        1
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "vision",
+      "results": {
+        "nworld": 4,
+        "graph": true,
+        "zero_copy": true,
+        "rgb_std": 0.133233904838562,
+        "changed": true,
+        "geom_ids": 33,
+        "pixels": 16384,
+        "mismatched_ids": 0,
+        "matched_hits": 12438,
+        "mean_depth_error_m": 8.025902556808218e-07,
+        "max_depth_error_m": 3.725547620092584e-05
+      },
+      "gpu_ids": [
+        1
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "g1",
+      "results": {
+        "task": "Mjlab-Velocity-Flat-Unitree-G1",
+        "graph": true,
+        "graph_conditional": false,
+        "parallel_reset": true,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 21.578772207722068,
+        "env_fps": 6833.382297220421,
+        "phys_fps": 27333.529188881683,
+        "steady_s": 18.580434627830982,
+        "steady_env_fps": 7274.749095348749,
+        "steady_phys_fps": 29098.996381394994,
+        "mean_reward": [
+          -0.10658790171146393,
+          -0.1310686469078064,
+          -0.12753653526306152,
+          -0.12055575847625732,
+          -0.12998336553573608,
+          -0.12207579612731934,
+          -0.12428077310323715,
+          -0.12129607051610947,
+          -0.12092120945453644,
+          -0.1202634871006012,
+          -0.12086480855941772,
+          -0.11913874745368958
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          2154.72265625
+        ],
+        "torch_peak_mib": [
+          77.08740234375
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "g1",
+      "results": {
+        "task": "Mjlab-Velocity-Flat-Unitree-G1",
+        "graph": true,
+        "graph_conditional": false,
+        "parallel_reset": true,
+        "ranks": 4,
+        "distributed": "mccl",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 22.12282359972596,
+        "env_fps": 26661.334496529016,
+        "phys_fps": 106645.33798611606,
+        "steady_s": 18.75351008400321,
+        "steady_env_fps": 28830.442811940284,
+        "steady_phys_fps": 115321.77124776113,
+        "mean_reward": [
+          -0.1059279516339302,
+          -0.13063782453536987,
+          -0.12747490406036377,
+          -0.12135332822799683,
+          -0.12679263949394226,
+          -0.11888622492551804,
+          -0.1218390166759491,
+          -0.11734537035226822,
+          -0.11793510615825653,
+          -0.11626704037189484,
+          -0.11374194175004959,
+          -0.11317147314548492
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 2.8267974853515625,
+        "used_mib": [
+          2621.32421875,
+          2650,
+          2650,
+          2650
+        ],
+        "torch_peak_mib": [
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625
+        ]
+      },
+      "gpu_ids": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "g1",
+      "results": {
+        "task": "Mjlab-Velocity-Flat-Unitree-G1",
+        "graph": false,
+        "graph_conditional": false,
+        "parallel_reset": false,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 6,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 45.94813565351069,
+        "env_fps": 1604.591763112521,
+        "phys_fps": 6418.367052450084,
+        "steady_s": 38.33061925135553,
+        "steady_env_fps": 1602.8960971672072,
+        "steady_phys_fps": 6411.584388668829,
+        "mean_reward": [
+          -0.10650789737701416,
+          -0.13110904395580292,
+          -0.12750960886478424,
+          -0.12098799645900726,
+          -0.13056570291519165,
+          -0.12187498807907104
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          2007.49609375
+        ],
+        "torch_peak_mib": [
+          77.01708984375
+        ]
+      },
+      "gpu_ids": [
+        3
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "hand",
+      "results": [
+        {
+          "nworld": 64,
+          "steps": 100,
+          "graph": true,
+          "wall_s": 0.2008291520178318,
+          "phys_fps": 31867.883400870698
+        },
+        {
+          "nworld": 512,
+          "steps": 100,
+          "graph": true,
+          "wall_s": 0.2297783698886633,
+          "phys_fps": 222823.4103358311
+        },
+        {
+          "nworld": 2048,
+          "steps": 100,
+          "graph": true,
+          "wall_s": 0.33221801929175854,
+          "phys_fps": 616462.6483434114
+        },
+        {
+          "nworld": 4096,
+          "steps": 100,
+          "graph": true,
+          "wall_s": 0.5103742368519306,
+          "phys_fps": 802548.3467317588
+        }
+      ],
+      "gpu_ids": [
+        1
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "hand",
+      "results": [
+        {
+          "nworld": 64,
+          "steps": 100,
+          "graph": false,
+          "wall_s": 2.687677688896656,
+          "phys_fps": 2381.2379090095897
+        },
+        {
+          "nworld": 512,
+          "steps": 100,
+          "graph": false,
+          "wall_s": 3.613266222178936,
+          "phys_fps": 14170.004879719178
+        },
+        {
+          "nworld": 2048,
+          "steps": 100,
+          "graph": false,
+          "wall_s": 4.868827817961574,
+          "phys_fps": 42063.51254494421
+        },
+        {
+          "nworld": 4096,
+          "steps": 100,
+          "graph": false,
+          "wall_s": 6.476498251780868,
+          "phys_fps": 63244.05320226416
+        }
+      ],
+      "gpu_ids": [
+        3
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "hand-state",
+      "results": {
+        "nworld": 4096,
+        "steps": 110,
+        "graph": true,
+        "max_abs_qpos": 1.6888337478482285e-08,
+        "max_abs_qvel": 1.9020737429542578e-07,
+        "max_joint_motion": 0.09563146531581879,
+        "cpu_peak_contacts": 0
+      },
+      "gpu_ids": [
+        1
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "hand-state",
+      "results": {
+        "nworld": 4096,
+        "steps": 110,
+        "graph": false,
+        "max_abs_qpos": 1.6888337478482285e-08,
+        "max_abs_qvel": 1.976579548923496e-07,
+        "max_joint_motion": 0.09563146531581879,
+        "cpu_peak_contacts": 0
+      },
+      "gpu_ids": [
+        3
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "hand-ppo",
+      "results": {
+        "task": "ShadowHand",
+        "batch_steps": true,
+        "graph": true,
+        "graph_conditional": true,
+        "parallel_reset": false,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 8.484271796420217,
+        "env_fps": 17379.924115846497,
+        "phys_fps": 69519.69646338599,
+        "steady_s": 7.852572802454233,
+        "steady_env_fps": 17213.211949815322,
+        "steady_phys_fps": 68852.84779926129,
+        "mean_reward": [
+          0.4806686341762543,
+          0.7092129588127136,
+          0.7726661562919617,
+          0.7794310450553894,
+          0.7704674601554871,
+          0.7574809789657593,
+          0.7798237800598145,
+          0.7807844877243042,
+          0.7692550420761108,
+          0.7564373016357422,
+          0.779261589050293,
+          0.7801739573478699
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          1520.18359375
+        ],
+        "torch_peak_mib": [
+          22.978515625
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "hand-ppo",
+      "results": {
+        "task": "ShadowHand",
+        "graph": false,
+        "graph_conditional": false,
+        "parallel_reset": false,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 6,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 27.058799613267183,
+        "env_fps": 2724.7328430582143,
+        "phys_fps": 10898.931372232857,
+        "steady_s": 20.236706502735615,
+        "steady_env_fps": 3036.0671580474072,
+        "steady_phys_fps": 12144.268632189629,
+        "mean_reward": [
+          0.4806686341762543,
+          0.7092129588127136,
+          0.7726661562919617,
+          0.7794310450553894,
+          0.7705024480819702,
+          0.7572595477104187
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          1210.05078125
+        ],
+        "torch_peak_mib": [
+          22.908203125
+        ]
+      },
+      "gpu_ids": [
+        3
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "hand-contact",
+      "results": {
+        "parity": {
+          "physics_steps_checked": 72,
+          "min_nacon": 28,
+          "mean_contacts_per_world": 9.041666666666666,
+          "mean_digit_contacts_per_world": 9.041666666666666,
+          "min_distinct_digits": 4,
+          "mean_distinct_digits": 4,
+          "peak_nefc": 88,
+          "nworld": 4,
+          "cpu_ncon": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "exact_pairs": true,
+          "max_abs_qpos": 4.801941733589138e-06,
+          "max_abs_qvel": 5.97249787126497e-05,
+          "cube_motion_m": 0.007522532343451081
+        },
+        "throughput": [
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 448,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 64,
+            "steps": 64,
+            "wall_s": 0.2081662341952324,
+            "graph": true,
+            "phys_fps": 19676.58211157576,
+            "used_mib": 951.35546875
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 3584,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 512,
+            "steps": 64,
+            "wall_s": 0.2274349145591259,
+            "graph": true,
+            "phys_fps": 144076.3836261444,
+            "used_mib": 1213.88671875
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 14336,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 2048,
+            "steps": 64,
+            "wall_s": 0.36505160480737686,
+            "graph": true,
+            "phys_fps": 359050.60619898234,
+            "used_mib": 2081.57421875
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 28672,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 4096,
+            "steps": 64,
+            "wall_s": 0.5734621323645115,
+            "graph": true,
+            "phys_fps": 457125.2140383223,
+            "used_mib": 3265.88671875
+          }
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "hand-contact",
+      "results": {
+        "parity": {
+          "physics_steps_checked": 72,
+          "min_nacon": 28,
+          "mean_contacts_per_world": 9.041666666666666,
+          "mean_digit_contacts_per_world": 9.041666666666666,
+          "min_distinct_digits": 4,
+          "mean_distinct_digits": 4,
+          "peak_nefc": 88,
+          "nworld": 4,
+          "cpu_ncon": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "exact_pairs": true,
+          "max_abs_qpos": 5.563763599624599e-06,
+          "max_abs_qvel": 7.153072756332923e-05,
+          "cube_motion_m": 0.007522532343451081
+        },
+        "throughput": [
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 448,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 64,
+            "steps": 64,
+            "wall_s": 1.8557032644748688,
+            "graph": false,
+            "phys_fps": 2207.249444678374,
+            "used_mib": 932.953125
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 3584,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 512,
+            "steps": 64,
+            "wall_s": 2.3652428090572357,
+            "graph": false,
+            "phys_fps": 13853.96876571037,
+            "used_mib": 973.078125
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 14336,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 2048,
+            "steps": 64,
+            "wall_s": 3.056766713038087,
+            "graph": false,
+            "phys_fps": 42879.294465271436,
+            "used_mib": 1103.484375
+          },
+          {
+            "physics_steps_checked": 64,
+            "min_nacon": 28672,
+            "mean_contacts_per_world": 8.921875,
+            "mean_digit_contacts_per_world": 8.921875,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 4096,
+            "steps": 64,
+            "wall_s": 4.037447243928909,
+            "graph": false,
+            "phys_fps": 64928.15488652755,
+            "used_mib": 1265.7421875
+          }
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "backend": "ektro",
+      "test": "hand-contact-ppo",
+      "results": {
+        "task": "ShadowHand-Block",
+        "contact": {
+          "eval_before": {
+            "reward": 0.43850722908973694,
+            "mean_position_error_m": 0.003904094686731696,
+            "mean_angle_error_rad": 0.1726154386997223,
+            "physics_steps_checked": 64,
+            "min_nacon": 3584,
+            "mean_contacts_per_world": 9.125,
+            "mean_digit_contacts_per_world": 9.125,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88
+          },
+          "training": {
+            "physics_steps_checked": 1152,
+            "min_nacon": 3291,
+            "mean_contacts_per_world": 8.899924384223091,
+            "mean_digit_contacts_per_world": 8.899924384223091,
+            "min_distinct_digits": 2,
+            "mean_distinct_digits": 3.9841410319010415,
+            "peak_nefc": 89
+          },
+          "eval_after": {
+            "reward": 0.5630064606666565,
+            "mean_position_error_m": 0.00511308666318655,
+            "mean_angle_error_rad": 0.13053856790065765,
+            "physics_steps_checked": 64,
+            "min_nacon": 4096,
+            "mean_contacts_per_world": 9.890625,
+            "mean_digit_contacts_per_world": 9.890625,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88
+          }
+        },
+        "graph": true,
+        "graph_conditional": true,
+        "parallel_reset": true,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 10.292223634198308,
+        "env_fps": 14326.933152719605,
+        "phys_fps": 57307.73261087842,
+        "steady_s": 7.795908791944385,
+        "steady_env_fps": 17338.324960865484,
+        "steady_phys_fps": 69353.29984346194,
+        "mean_reward": [
+          0.432150661945343,
+          0.42798107862472534,
+          0.44301801919937134,
+          0.4432339072227478,
+          0.452722430229187,
+          0.4572950303554535,
+          0.4650046229362488,
+          0.4764849543571472,
+          0.47889232635498047,
+          0.5020206570625305,
+          0.4979693591594696,
+          0.5242103934288025
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          1583.55078125
+        ],
+        "torch_peak_mib": [
+          22.93115234375
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "backend": "warp",
+      "test": "hand-contact-ppo",
+      "results": {
+        "task": "ShadowHand-Block",
+        "contact": {
+          "eval_before": {
+            "reward": 0.43850594758987427,
+            "mean_position_error_m": 0.0039040949195623398,
+            "mean_angle_error_rad": 0.17261579632759094,
+            "physics_steps_checked": 64,
+            "min_nacon": 3584,
+            "mean_contacts_per_world": 9.125,
+            "mean_digit_contacts_per_world": 9.125,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88
+          },
+          "training": {
+            "physics_steps_checked": 1152,
+            "min_nacon": 3291,
+            "mean_contacts_per_world": 8.888436211480034,
+            "mean_digit_contacts_per_world": 8.888432820638021,
+            "min_distinct_digits": 2,
+            "mean_distinct_digits": 3.985385470920139,
+            "peak_nefc": 89
+          },
+          "eval_after": {
+            "reward": 0.552644670009613,
+            "mean_position_error_m": 0.005120429676026106,
+            "mean_angle_error_rad": 0.13332177698612213,
+            "physics_steps_checked": 64,
+            "min_nacon": 4096,
+            "mean_contacts_per_world": 9.953125,
+            "mean_digit_contacts_per_world": 9.953125,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88
+          }
+        },
+        "graph": false,
+        "ranks": 1,
+        "distributed": "single",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 48.57397986575961,
+        "env_fps": 3035.6993684172776,
+        "phys_fps": 12142.79747366911,
+        "steady_s": 42.92115402407944,
+        "steady_env_fps": 3149.216349685487,
+        "steady_phys_fps": 12596.865398741948,
+        "mean_reward": [
+          0.43215304613113403,
+          0.4279002845287323,
+          0.4426439702510834,
+          0.44187840819358826,
+          0.44810551404953003,
+          0.45155519247055054,
+          0.46422716975212097,
+          0.4727930426597595,
+          0.47145041823387146,
+          0.48750099539756775,
+          0.4850004315376282,
+          0.5095714926719666
+        ],
+        "actor_max_param_diff": 0,
+        "critic_max_param_diff": 0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 0,
+        "used_mib": [
+          1356.40625
+        ],
+        "torch_peak_mib": [
+          22.93115234375
+        ]
+      },
+      "gpu_ids": [
+        0
+      ]
+    },
+    {
+      "id": "g1_8gpu_ektro_optimized",
+      "gpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "note": "Warm-cache 8-GPU MCCL run on GPUs 0-7; GPUs 4-7 had an unrelated ~6723 MiB co-resident allocation during the run (torch_peak_mib identical 77.09 MiB across all 8 ranks).",
+      "backend": "ektro",
+      "test": "g1",
+      "results": {
+        "task": "Mjlab-Velocity-Flat-Unitree-G1",
+        "graph": true,
+        "graph_conditional": false,
+        "parallel_reset": true,
+        "ranks": 8,
+        "distributed": "mccl",
+        "envs_per_rank": 512,
+        "iterations": 12,
+        "rollout": 24,
+        "decimation": 4,
+        "seed": 42,
+        "wall_s": 23.990843910723925,
+        "env_fps": 49170.75882739983,
+        "phys_fps": 196683.03530959933,
+        "steady_s": 20.349360927939415,
+        "steady_env_fps": 53138.966075112876,
+        "steady_phys_fps": 212555.8643004515,
+        "mean_reward": [
+          -0.10566136240959167,
+          -0.13026785850524902,
+          -0.12740367650985718,
+          -0.1195564866065979,
+          -0.12505222856998444,
+          -0.11576779931783676,
+          -0.11709839850664139,
+          -0.11262071877717972,
+          -0.11085440963506699,
+          -0.10991916805505753,
+          -0.10656461119651794,
+          -0.10559041053056717
+        ],
+        "actor_max_param_diff": 0.0,
+        "critic_max_param_diff": 0.0,
+        "all_ranks_finite": true,
+        "actor_updated": true,
+        "losses_finite": true,
+        "min_obs_diff": 2.761547327041626,
+        "used_mib": [
+          3069.10546875,
+          3099.8125,
+          3097.78125,
+          3099.8125,
+          9611.01171875,
+          9611.01171875,
+          9611.01171875,
+          9611.01171875
+        ],
+        "torch_peak_mib": [
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625,
+          77.08837890625
+        ]
+      }
+    }
+  ],
+  "comparisons": {
+    "g1_12_updates": {
+      "baseline_flags": {
+        "MJLAB_EKTRO_CONDITIONAL": 1,
+        "MJLAB_EKTRO_PARALLEL_RESET": 0
+      },
+      "after": "See runs for Ektro G1 with matching ranks",
+      "one": {
+        "before": {
+          "backend": "ektro",
+          "test": "g1",
+          "results": {
+            "task": "Mjlab-Velocity-Flat-Unitree-G1",
+            "graph": true,
+            "graph_conditional": true,
+            "parallel_reset": false,
+            "ranks": 1,
+            "distributed": "single",
+            "envs_per_rank": 512,
+            "iterations": 12,
+            "rollout": 24,
+            "decimation": 4,
+            "seed": 42,
+            "wall_s": 30.359567450359464,
+            "env_fps": 4856.986195244824,
+            "phys_fps": 19427.944780979295,
+            "steady_s": 26.830699441954494,
+            "steady_env_fps": 5037.81126885724,
+            "steady_phys_fps": 20151.24507542896,
+            "mean_reward": [
+              -0.10657229274511337,
+              -0.13113883137702942,
+              -0.12773969769477844,
+              -0.1206267923116684,
+              -0.12925343215465546,
+              -0.12267377972602844,
+              -0.12459953129291534,
+              -0.12109795212745667,
+              -0.1221405491232872,
+              -0.12044642865657806,
+              -0.12168586254119873,
+              -0.1209215521812439
+            ],
+            "actor_max_param_diff": 0,
+            "critic_max_param_diff": 0,
+            "all_ranks_finite": true,
+            "actor_updated": true,
+            "losses_finite": true,
+            "min_obs_diff": 0,
+            "used_mib": [
+              2186.93359375
+            ],
+            "torch_peak_mib": [
+              77.08740234375
+            ]
+          },
+          "gpu_ids": [
+            0
+          ]
+        },
+        "speedup": 1.4069182045257953,
+        "env_fps_gain_percent": 40.69182045257953,
+        "steady_gain_percent": 44.40297000246554,
+        "wall_reduction_percent": 28.922662541206357
+      },
+      "four": {
+        "before": {
+          "backend": "ektro",
+          "test": "g1",
+          "results": {
+            "task": "Mjlab-Velocity-Flat-Unitree-G1",
+            "graph": true,
+            "graph_conditional": true,
+            "parallel_reset": false,
+            "ranks": 4,
+            "distributed": "mccl",
+            "envs_per_rank": 512,
+            "iterations": 12,
+            "rollout": 24,
+            "decimation": 4,
+            "seed": 42,
+            "wall_s": 31.00780724361539,
+            "env_fps": 19021.790072609754,
+            "phys_fps": 76087.16029043902,
+            "steady_s": 26.964906942099333,
+            "steady_env_fps": 20050.949968452085,
+            "steady_phys_fps": 80203.79987380834,
+            "mean_reward": [
+              -0.1059379056096077,
+              -0.13062945008277893,
+              -0.12767262756824493,
+              -0.12105356901884079,
+              -0.1267431378364563,
+              -0.11809870600700378,
+              -0.12175136059522629,
+              -0.11747080832719803,
+              -0.11685235798358917,
+              -0.11588018387556076,
+              -0.11471319198608398,
+              -0.11392702162265778
+            ],
+            "actor_max_param_diff": 0,
+            "critic_max_param_diff": 0,
+            "all_ranks_finite": true,
+            "actor_updated": true,
+            "losses_finite": true,
+            "min_obs_diff": 2.8267974853515625,
+            "used_mib": [
+              2615.29296875,
+              2644,
+              2642,
+              2644
+            ],
+            "torch_peak_mib": [
+              77.08837890625,
+              77.08837890625,
+              77.08837890625,
+              77.08837890625
+            ]
+          },
+          "gpu_ids": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "speedup": 1.4016206884187914,
+        "env_fps_gain_percent": 40.16206884187914,
+        "steady_gain_percent": 43.78591965618459,
+        "wall_reduction_percent": 28.654021144042286
+      },
+      "four_over_one": 3.9016307498811984,
+      "method": "Separate processes, same allocation per pair, warmed disk caches. Both paths use 10 Newton iterations."
+    },
+    "hand_ppo_12_updates": {
+      "gpu": 0,
+      "order": "two warmup updates, then separate runners A B B A. A sets MJLAB_EKTRO_BATCH_STEPS=0. B uses step_n(4).",
+      "before": [
+        {
+          "task": "ShadowHand",
+          "batch_steps": false,
+          "graph": true,
+          "graph_conditional": true,
+          "parallel_reset": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 8.56795047223568,
+          "env_fps": 17210.183517963724,
+          "phys_fps": 68840.7340718549,
+          "steady_s": 7.925437239930034,
+          "steady_env_fps": 17054.958093541507,
+          "steady_phys_fps": 68219.83237416603,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726661562919617,
+            0.7794311046600342,
+            0.7704674601554871,
+            0.7574805617332458,
+            0.7803993225097656,
+            0.7827123403549194,
+            0.7717215418815613,
+            0.7588428258895874,
+            0.7819713950157166,
+            0.7837597131729126
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1632.91015625
+          ],
+          "torch_peak_mib": [
+            22.978515625
+          ]
+        },
+        {
+          "task": "ShadowHand",
+          "batch_steps": false,
+          "graph": true,
+          "graph_conditional": true,
+          "parallel_reset": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 8.617297869175673,
+          "env_fps": 17111.62852191224,
+          "phys_fps": 68446.51408764896,
+          "steady_s": 7.991992121562362,
+          "steady_env_fps": 16912.929585518144,
+          "steady_phys_fps": 67651.71834207258,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726661562919617,
+            0.7794310450553894,
+            0.7704672813415527,
+            0.7574806213378906,
+            0.7798236608505249,
+            0.780917763710022,
+            0.7689260244369507,
+            0.7553629875183105,
+            0.7778550982475281,
+            0.7794658541679382
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1520.18359375
+          ],
+          "torch_peak_mib": [
+            22.978515625
+          ]
+        }
+      ],
+      "after": [
+        {
+          "task": "ShadowHand",
+          "batch_steps": true,
+          "graph": true,
+          "graph_conditional": true,
+          "parallel_reset": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 8.484271796420217,
+          "env_fps": 17379.924115846497,
+          "phys_fps": 69519.69646338599,
+          "steady_s": 7.852572802454233,
+          "steady_env_fps": 17213.211949815322,
+          "steady_phys_fps": 68852.84779926129,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726661562919617,
+            0.7794310450553894,
+            0.7704674601554871,
+            0.7574809789657593,
+            0.7798237800598145,
+            0.7807844877243042,
+            0.7692550420761108,
+            0.7564373016357422,
+            0.779261589050293,
+            0.7801739573478699
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1520.18359375
+          ],
+          "torch_peak_mib": [
+            22.978515625
+          ]
+        },
+        {
+          "task": "ShadowHand",
+          "batch_steps": true,
+          "graph": true,
+          "graph_conditional": true,
+          "parallel_reset": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 8.560337884351611,
+          "env_fps": 17225.48829171231,
+          "phys_fps": 68901.95316684924,
+          "steady_s": 7.9473364762961864,
+          "steady_env_fps": 17007.96240390143,
+          "steady_phys_fps": 68031.84961560572,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726660966873169,
+            0.7794309854507446,
+            0.7705024480819702,
+            0.7572590112686157,
+            0.7783330678939819,
+            0.7789000272750854,
+            0.7677034139633179,
+            0.7543199062347412,
+            0.7759526968002319,
+            0.7768809795379639
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1520.18359375
+          ],
+          "torch_peak_mib": [
+            22.978515625
+          ]
+        }
+      ],
+      "mean_before": {
+        "env_fps": 17160.76451972763,
+        "steady_env_fps": 16983.646910599746,
+        "wall_s": 8.592624170705676,
+        "steady_s": 7.958714680746198
+      },
+      "mean_after": {
+        "env_fps": 17302.361598382202,
+        "steady_env_fps": 17109.971660633502,
+        "wall_s": 8.522304840385914,
+        "steady_s": 7.89995463937521
+      },
+      "speedup": 1.0082512103986856,
+      "env_fps_gain_percent": 0.8251210398685593,
+      "steady_gain_percent": 0.7438022628397656,
+      "wall_reduction_percent": 0.8183685091161963
+    },
+    "contact_physics_ektro_over_warp": [
+      {
+        "nworld": 64,
+        "speedup": 8.914525795448961
+      },
+      {
+        "nworld": 512,
+        "speedup": 10.399646921591483
+      },
+      {
+        "nworld": 2048,
+        "speedup": 8.373519449807707
+      },
+      {
+        "nworld": 4096,
+        "speedup": 7.040477506826161
+      }
+    ],
+    "contact_ppo_ektro_over_warp": {
+      "speedup": 4.71948352388703,
+      "env_fps_gain_percent": 371.94835238870303,
+      "steady_gain_percent": 450.5599817744204,
+      "wall_reduction_percent": 78.81124078644126
+    },
+    "g1_8gpu_optimized": {
+      "env_fps": 49170.76,
+      "phys_fps": 196683.04,
+      "steady_env_fps": 53138.97,
+      "steady_phys_fps": 212555.86,
+      "scaling_vs_1gpu_optimized_env_fps": 7.196,
+      "steady_scaling_vs_1gpu_optimized_env_fps": 7.305,
+      "steady_scaling_efficiency_pct": 91.31,
+      "actor_max_param_diff": 0.0,
+      "critic_max_param_diff": 0.0
+    }
+  },
+  "profiling": {
+    "gpu": 0,
+    "initial_g1": {
+      "task": "Mjlab-Velocity-Flat-Unitree-G1",
+      "profile": {
+        "action.apply_action": {
+          "calls": 480,
+          "total_ms": 25.279614,
+          "self_ms": 25.279614
+        },
+        "action.process_action": {
+          "calls": 120,
+          "total_ms": 10.662773,
+          "self_ms": 10.662773
+        },
+        "command.compute": {
+          "calls": 120,
+          "total_ms": 181.395131,
+          "self_ms": 181.395131
+        },
+        "env.reset_idx": {
+          "calls": 93,
+          "total_ms": 1474.479804,
+          "self_ms": 362.783309
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 10624.87921,
+          "self_ms": 40.497553
+        },
+        "event.apply": {
+          "calls": 213,
+          "total_ms": 261.305922,
+          "self_ms": 261.305922
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 13034.916298,
+          "self_ms": 181.262483
+        },
+        "metrics.compute": {
+          "calls": 120,
+          "total_ms": 14.070454,
+          "self_ms": 14.070454
+        },
+        "metrics.compute_substep": {
+          "calls": 480,
+          "total_ms": 0.523738,
+          "self_ms": 0.523738
+        },
+        "nan_guard.enter": {
+          "calls": 480,
+          "total_ms": 1.268616,
+          "self_ms": 1.268616
+        },
+        "nan_guard.exit": {
+          "calls": 480,
+          "total_ms": 0.863657,
+          "self_ms": 0.863657
+        },
+        "observation.compute": {
+          "calls": 121,
+          "total_ms": 200.650512,
+          "self_ms": 200.650512
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 470.994287,
+          "self_ms": 470.994287
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 32.837834,
+          "self_ms": 32.837834
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 129.678109,
+          "self_ms": 129.678109
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 1595.262022,
+          "self_ms": 1595.262022
+        },
+        "reward.compute": {
+          "calls": 120,
+          "total_ms": 670.881141,
+          "self_ms": 670.881141
+        },
+        "robot.actuators": {
+          "calls": 573,
+          "total_ms": 31.268726,
+          "self_ms": 31.268726
+        },
+        "scene.update": {
+          "calls": 480,
+          "total_ms": 240.305763,
+          "self_ms": 240.305763
+        },
+        "scene.write_data_to_sim": {
+          "calls": 573,
+          "total_ms": 36.319037,
+          "self_ms": 5.050311
+        },
+        "sim.forward": {
+          "calls": 120,
+          "total_ms": 1445.661205,
+          "self_ms": 5.816987
+        },
+        "sim.forward.ektro_wait": {
+          "calls": 120,
+          "total_ms": 1433.043695,
+          "self_ms": 1433.043695
+        },
+        "sim.forward.launch": {
+          "calls": 120,
+          "total_ms": 6.081039,
+          "self_ms": 6.081039
+        },
+        "sim.forward.torch_wait": {
+          "calls": 120,
+          "total_ms": 0.719484,
+          "self_ms": 0.719484
+        },
+        "sim.reset": {
+          "calls": 93,
+          "total_ms": 909.018137,
+          "self_ms": 12.299013
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 93,
+          "total_ms": 890.279521,
+          "self_ms": 890.279521
+        },
+        "sim.reset.launch": {
+          "calls": 93,
+          "total_ms": 3.923825,
+          "self_ms": 3.923825
+        },
+        "sim.reset.torch_wait": {
+          "calls": 93,
+          "total_ms": 2.515778,
+          "self_ms": 2.515778
+        },
+        "sim.sense": {
+          "calls": 120,
+          "total_ms": 267.275684,
+          "self_ms": 267.275684
+        },
+        "sim.step": {
+          "calls": 480,
+          "total_ms": 5901.894345,
+          "self_ms": 23.293222
+        },
+        "sim.step.ektro_wait": {
+          "calls": 480,
+          "total_ms": 5851.097821,
+          "self_ms": 5851.097821
+        },
+        "sim.step.launch": {
+          "calls": 480,
+          "total_ms": 23.477046,
+          "self_ms": 23.477046
+        },
+        "sim.step.torch_wait": {
+          "calls": 480,
+          "total_ms": 1.893983,
+          "self_ms": 1.893983
+        },
+        "termination.compute": {
+          "calls": 120,
+          "total_ms": 56.357245,
+          "self_ms": 56.357245
+        }
+      },
+      "graph": true,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 13.034871371462941,
+      "env_fps": 4713.510264052909,
+      "phys_fps": 18854.041056211638,
+      "steady_s": 9.426306519657373,
+      "steady_env_fps": 5214.343486231824,
+      "steady_phys_fps": 20857.373944927294,
+      "mean_reward": [
+        -0.10656917095184326,
+        -0.13111186027526855,
+        -0.1275109350681305,
+        -0.12058091163635254,
+        -0.12951284646987915
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        2184.93359375
+      ],
+      "torch_peak_mib": [
+        77.00537109375
+      ]
+    },
+    "initial_hand": {
+      "task": "ShadowHand",
+      "profile": {
+        "env.observations": {
+          "calls": 121,
+          "total_ms": 13.939979,
+          "self_ms": 13.939979
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 2882.814459,
+          "self_ms": 146.880914
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 6954.155705,
+          "self_ms": 743.33807
+        },
+        "nan_guard.enter": {
+          "calls": 480,
+          "total_ms": 1.141962,
+          "self_ms": 1.141962
+        },
+        "nan_guard.exit": {
+          "calls": 480,
+          "total_ms": 0.81358,
+          "self_ms": 0.81358
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 1661.539368,
+          "self_ms": 1661.539368
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 51.929789,
+          "self_ms": 51.929789
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 62.920712,
+          "self_ms": 62.920712
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 1551.389517,
+          "self_ms": 1551.389517
+        },
+        "sim.reset": {
+          "calls": 120,
+          "total_ms": 111.942818,
+          "self_ms": 51.6521
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 120,
+          "total_ms": 52.827026,
+          "self_ms": 52.827026
+        },
+        "sim.reset.launch": {
+          "calls": 120,
+          "total_ms": 2.798651,
+          "self_ms": 2.798651
+        },
+        "sim.reset.torch_wait": {
+          "calls": 120,
+          "total_ms": 4.665041,
+          "self_ms": 4.665041
+        },
+        "sim.step": {
+          "calls": 480,
+          "total_ms": 2610.274538,
+          "self_ms": 19.755247
+        },
+        "sim.step.ektro_wait": {
+          "calls": 480,
+          "total_ms": 2567.56919,
+          "self_ms": 2567.56919
+        },
+        "sim.step.launch": {
+          "calls": 480,
+          "total_ms": 17.050152,
+          "self_ms": 17.050152
+        },
+        "sim.step.torch_wait": {
+          "calls": 480,
+          "total_ms": 3.944407,
+          "self_ms": 3.944407
+        }
+      },
+      "graph": true,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 6.954104896634817,
+      "env_fps": 8835.06948963793,
+      "phys_fps": 35340.27795855172,
+      "steady_s": 2.9252191707491875,
+      "steady_env_fps": 16802.843524169686,
+      "steady_phys_fps": 67211.37409667874,
+      "mean_reward": [
+        0.4806686341762543,
+        0.7092129588127136,
+        0.7726662158966064,
+        0.7794311046600342,
+        0.7704674601554871
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        1548.42578125
+      ],
+      "torch_peak_mib": [
+        22.896484375
+      ]
+    },
+    "initial_scope": "Original bridge, bound stream synchronize only. Final paired profiles include current_stream lookup.",
+    "g1_before": {
+      "task": "Mjlab-Velocity-Flat-Unitree-G1",
+      "profile": {
+        "action.apply_action": {
+          "calls": 480,
+          "total_ms": 24.974359,
+          "self_ms": 24.974359
+        },
+        "action.process_action": {
+          "calls": 120,
+          "total_ms": 10.670877,
+          "self_ms": 10.670877
+        },
+        "command.compute": {
+          "calls": 120,
+          "total_ms": 181.703729,
+          "self_ms": 181.703729
+        },
+        "env.reset_idx": {
+          "calls": 94,
+          "total_ms": 1478.948746,
+          "self_ms": 361.239108
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 10606.455086,
+          "self_ms": 39.870016
+        },
+        "event.apply": {
+          "calls": 214,
+          "total_ms": 263.916587,
+          "self_ms": 263.916587
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 11600.310922,
+          "self_ms": 73.978948
+        },
+        "metrics.compute": {
+          "calls": 120,
+          "total_ms": 13.810539,
+          "self_ms": 13.810539
+        },
+        "metrics.compute_substep": {
+          "calls": 480,
+          "total_ms": 0.512172,
+          "self_ms": 0.512172
+        },
+        "nan_guard.enter": {
+          "calls": 480,
+          "total_ms": 1.225643,
+          "self_ms": 1.225643
+        },
+        "nan_guard.exit": {
+          "calls": 480,
+          "total_ms": 0.863909,
+          "self_ms": 0.863909
+        },
+        "observation.compute": {
+          "calls": 121,
+          "total_ms": 198.860854,
+          "self_ms": 198.860854
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 123.512296,
+          "self_ms": 123.512296
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 16.700384,
+          "self_ms": 16.700384
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 92.417958,
+          "self_ms": 92.417958
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 687.24465,
+          "self_ms": 687.24465
+        },
+        "reward.compute": {
+          "calls": 120,
+          "total_ms": 581.518438,
+          "self_ms": 581.518438
+        },
+        "robot.actuators": {
+          "calls": 574,
+          "total_ms": 31.8221,
+          "self_ms": 31.8221
+        },
+        "scene.update": {
+          "calls": 480,
+          "total_ms": 241.03056,
+          "self_ms": 241.03056
+        },
+        "scene.write_data_to_sim": {
+          "calls": 574,
+          "total_ms": 36.753178,
+          "self_ms": 4.931078
+        },
+        "sim.forward": {
+          "calls": 120,
+          "total_ms": 1474.484561,
+          "self_ms": 2.014031
+        },
+        "sim.forward.ektro_wait": {
+          "calls": 120,
+          "total_ms": 1462.329313,
+          "self_ms": 1462.329313
+        },
+        "sim.forward.launch": {
+          "calls": 120,
+          "total_ms": 5.65371,
+          "self_ms": 5.65371
+        },
+        "sim.forward.torch_wait": {
+          "calls": 120,
+          "total_ms": 4.487507,
+          "self_ms": 4.487507
+        },
+        "sim.reset": {
+          "calls": 94,
+          "total_ms": 912.861461,
+          "self_ms": 9.623316
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 94,
+          "total_ms": 894.17578,
+          "self_ms": 894.17578
+        },
+        "sim.reset.launch": {
+          "calls": 94,
+          "total_ms": 3.714284,
+          "self_ms": 3.714284
+        },
+        "sim.reset.torch_wait": {
+          "calls": 94,
+          "total_ms": 5.348081,
+          "self_ms": 5.348081
+        },
+        "sim.sense": {
+          "calls": 120,
+          "total_ms": 256.332138,
+          "self_ms": 256.332138
+        },
+        "sim.step": {
+          "calls": 480,
+          "total_ms": 5953.564589,
+          "self_ms": 11.5021
+        },
+        "sim.step.ektro_wait": {
+          "calls": 480,
+          "total_ms": 5905.035041,
+          "self_ms": 5905.035041
+        },
+        "sim.step.launch": {
+          "calls": 480,
+          "total_ms": 22.088531,
+          "self_ms": 22.088531
+        },
+        "sim.step.torch_wait": {
+          "calls": 480,
+          "total_ms": 12.849365,
+          "self_ms": 12.849365
+        },
+        "termination.compute": {
+          "calls": 120,
+          "total_ms": 54.35352,
+          "self_ms": 54.35352
+        }
+      },
+      "graph": true,
+      "graph_conditional": true,
+      "parallel_reset": false,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 11.600287841632962,
+      "env_fps": 5296.420299114849,
+      "phys_fps": 21185.681196459394,
+      "steady_s": 9.467975040897727,
+      "steady_env_fps": 5191.3951808790935,
+      "steady_phys_fps": 20765.580723516374,
+      "mean_reward": [
+        -0.10658401250839233,
+        -0.13097238540649414,
+        -0.1277751326560974,
+        -0.12131005525588989,
+        -0.13073810935020447
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        2149.671875
+      ],
+      "torch_peak_mib": [
+        77.00537109375
+      ]
+    },
+    "g1_after": {
+      "task": "Mjlab-Velocity-Flat-Unitree-G1",
+      "profile": {
+        "action.apply_action": {
+          "calls": 480,
+          "total_ms": 24.672376,
+          "self_ms": 24.672376
+        },
+        "action.process_action": {
+          "calls": 120,
+          "total_ms": 10.76427,
+          "self_ms": 10.76427
+        },
+        "command.compute": {
+          "calls": 120,
+          "total_ms": 176.694297,
+          "self_ms": 176.694297
+        },
+        "env.reset_idx": {
+          "calls": 94,
+          "total_ms": 596.820558,
+          "self_ms": 355.258485
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 7212.213034,
+          "self_ms": 39.260475
+        },
+        "event.apply": {
+          "calls": 214,
+          "total_ms": 255.331272,
+          "self_ms": 255.331272
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 8206.925934,
+          "self_ms": 73.883288
+        },
+        "metrics.compute": {
+          "calls": 120,
+          "total_ms": 14.153258,
+          "self_ms": 14.153258
+        },
+        "metrics.compute_substep": {
+          "calls": 480,
+          "total_ms": 0.514288,
+          "self_ms": 0.514288
+        },
+        "nan_guard.enter": {
+          "calls": 480,
+          "total_ms": 1.21177,
+          "self_ms": 1.21177
+        },
+        "nan_guard.exit": {
+          "calls": 480,
+          "total_ms": 0.859325,
+          "self_ms": 0.859325
+        },
+        "observation.compute": {
+          "calls": 121,
+          "total_ms": 200.555373,
+          "self_ms": 200.555373
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 123.0885,
+          "self_ms": 123.0885
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 16.621619,
+          "self_ms": 16.621619
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 90.262794,
+          "self_ms": 90.262794
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 690.855195,
+          "self_ms": 690.855195
+        },
+        "reward.compute": {
+          "calls": 120,
+          "total_ms": 574.58552,
+          "self_ms": 574.58552
+        },
+        "robot.actuators": {
+          "calls": 574,
+          "total_ms": 31.069979,
+          "self_ms": 31.069979
+        },
+        "scene.update": {
+          "calls": 480,
+          "total_ms": 232.616894,
+          "self_ms": 232.616894
+        },
+        "scene.write_data_to_sim": {
+          "calls": 574,
+          "total_ms": 36.062887,
+          "self_ms": 4.992908
+        },
+        "sim.forward": {
+          "calls": 120,
+          "total_ms": 981.105713,
+          "self_ms": 2.074301
+        },
+        "sim.forward.ektro_wait": {
+          "calls": 120,
+          "total_ms": 968.234741,
+          "self_ms": 968.234741
+        },
+        "sim.forward.launch": {
+          "calls": 120,
+          "total_ms": 6.575753,
+          "self_ms": 6.575753
+        },
+        "sim.forward.torch_wait": {
+          "calls": 120,
+          "total_ms": 4.220918,
+          "self_ms": 4.220918
+        },
+        "sim.reset": {
+          "calls": 94,
+          "total_ms": 44.468721,
+          "self_ms": 9.659575
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 94,
+          "total_ms": 25.488002,
+          "self_ms": 25.488002
+        },
+        "sim.reset.launch": {
+          "calls": 94,
+          "total_ms": 3.934697,
+          "self_ms": 3.934697
+        },
+        "sim.reset.torch_wait": {
+          "calls": 94,
+          "total_ms": 5.386447,
+          "self_ms": 5.386447
+        },
+        "sim.sense": {
+          "calls": 120,
+          "total_ms": 254.194027,
+          "self_ms": 254.194027
+        },
+        "sim.step": {
+          "calls": 480,
+          "total_ms": 3968.330409,
+          "self_ms": 11.454685
+        },
+        "sim.step.ektro_wait": {
+          "calls": 480,
+          "total_ms": 3918.775729,
+          "self_ms": 3918.775729
+        },
+        "sim.step.launch": {
+          "calls": 480,
+          "total_ms": 23.423447,
+          "self_ms": 23.423447
+        },
+        "sim.step.torch_wait": {
+          "calls": 480,
+          "total_ms": 12.605453,
+          "self_ms": 12.605453
+        },
+        "termination.compute": {
+          "calls": 120,
+          "total_ms": 43.646273,
+          "self_ms": 43.646273
+        }
+      },
+      "graph": true,
+      "graph_conditional": false,
+      "parallel_reset": true,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 8.206901611760259,
+      "env_fps": 7486.381938825514,
+      "phys_fps": 29945.527755302057,
+      "steady_s": 6.654727088287473,
+      "steady_env_fps": 7386.027908869329,
+      "steady_phys_fps": 29544.111635477315,
+      "mean_reward": [
+        -0.10655545443296432,
+        -0.13107800483703613,
+        -0.12762701511383057,
+        -0.1209561824798584,
+        -0.1315542459487915
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        2137.734375
+      ],
+      "torch_peak_mib": [
+        77.00537109375
+      ]
+    },
+    "hand_before": {
+      "task": "ShadowHand",
+      "batch_steps": false,
+      "profile": {
+        "env.observations": {
+          "calls": 121,
+          "total_ms": 10.554836,
+          "self_ms": 10.554836
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 2771.560373,
+          "self_ms": 54.777174
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 3530.843345,
+          "self_ms": 59.588193
+        },
+        "nan_guard.enter": {
+          "calls": 480,
+          "total_ms": 0.993964,
+          "self_ms": 0.993964
+        },
+        "nan_guard.exit": {
+          "calls": 480,
+          "total_ms": 0.652571,
+          "self_ms": 0.652571
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 99.673783,
+          "self_ms": 99.673783
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 16.481783,
+          "self_ms": 16.481783
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 23.066281,
+          "self_ms": 23.066281
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 560.320078,
+          "self_ms": 560.320078
+        },
+        "sim.reset": {
+          "calls": 120,
+          "total_ms": 74.348738,
+          "self_ms": 12.376248
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 120,
+          "total_ms": 52.827039,
+          "self_ms": 52.827039
+        },
+        "sim.reset.launch": {
+          "calls": 120,
+          "total_ms": 1.918167,
+          "self_ms": 1.918167
+        },
+        "sim.reset.torch_wait": {
+          "calls": 120,
+          "total_ms": 7.227284,
+          "self_ms": 7.227284
+        },
+        "sim.step": {
+          "calls": 480,
+          "total_ms": 2632.032479,
+          "self_ms": 9.634285
+        },
+        "sim.step.ektro_wait": {
+          "calls": 480,
+          "total_ms": 2599.023663,
+          "self_ms": 2599.023663
+        },
+        "sim.step.launch": {
+          "calls": 480,
+          "total_ms": 14.021087,
+          "self_ms": 14.021087
+        },
+        "sim.step.torch_wait": {
+          "calls": 480,
+          "total_ms": 7.706909,
+          "self_ms": 7.706909
+        }
+      },
+      "graph": true,
+      "graph_conditional": true,
+      "parallel_reset": false,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 3.530812496319413,
+      "env_fps": 17401.093958981462,
+      "phys_fps": 69604.37583592585,
+      "steady_s": 2.890099922195077,
+      "steady_env_fps": 17007.02443625834,
+      "steady_phys_fps": 68028.09774503336,
+      "mean_reward": [
+        0.4806686341762543,
+        0.7092129588127136,
+        0.7726661562919617,
+        0.7794309854507446,
+        0.7705024480819702
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        1520.18359375
+      ],
+      "torch_peak_mib": [
+        22.896484375
+      ]
+    },
+    "hand_after": {
+      "task": "ShadowHand",
+      "batch_steps": true,
+      "profile": {
+        "env.observations": {
+          "calls": 121,
+          "total_ms": 10.277212,
+          "self_ms": 10.277212
+        },
+        "env.step": {
+          "calls": 120,
+          "total_ms": 2681.71836,
+          "self_ms": 52.888327
+        },
+        "learn": {
+          "calls": 1,
+          "total_ms": 3401.22145,
+          "self_ms": 58.845256
+        },
+        "ppo.act": {
+          "calls": 120,
+          "total_ms": 99.730075,
+          "self_ms": 99.730075
+        },
+        "ppo.compute_returns": {
+          "calls": 5,
+          "total_ms": 16.20388,
+          "self_ms": 16.20388
+        },
+        "ppo.process_env_step": {
+          "calls": 120,
+          "total_ms": 21.623887,
+          "self_ms": 21.623887
+        },
+        "ppo.update": {
+          "calls": 5,
+          "total_ms": 523.019205,
+          "self_ms": 523.019205
+        },
+        "sim.reset": {
+          "calls": 120,
+          "total_ms": 74.517498,
+          "self_ms": 12.28797
+        },
+        "sim.reset.ektro_wait": {
+          "calls": 120,
+          "total_ms": 52.378824,
+          "self_ms": 52.378824
+        },
+        "sim.reset.launch": {
+          "calls": 120,
+          "total_ms": 2.701698,
+          "self_ms": 2.701698
+        },
+        "sim.reset.torch_wait": {
+          "calls": 120,
+          "total_ms": 7.149006,
+          "self_ms": 7.149006
+        },
+        "sim.step_n": {
+          "calls": 120,
+          "total_ms": 2544.11611,
+          "self_ms": 3.399625
+        },
+        "sim.step_n.ektro_wait": {
+          "calls": 120,
+          "total_ms": 2526.553718,
+          "self_ms": 2526.553718
+        },
+        "sim.step_n.launch": {
+          "calls": 480,
+          "total_ms": 10.661292,
+          "self_ms": 10.661292
+        },
+        "sim.step_n.torch_wait": {
+          "calls": 120,
+          "total_ms": 3.501475,
+          "self_ms": 3.501475
+        }
+      },
+      "graph": true,
+      "graph_conditional": true,
+      "parallel_reset": false,
+      "ranks": 1,
+      "distributed": "single",
+      "envs_per_rank": 512,
+      "iterations": 5,
+      "rollout": 24,
+      "decimation": 4,
+      "seed": 42,
+      "wall_s": 3.401202144101262,
+      "env_fps": 18064.201243244537,
+      "phys_fps": 72256.80497297815,
+      "steady_s": 2.779910247772932,
+      "steady_env_fps": 17681.146374915203,
+      "steady_phys_fps": 70724.58549966081,
+      "mean_reward": [
+        0.4806686341762543,
+        0.7092129588127136,
+        0.7726661562919617,
+        0.7794310450553894,
+        0.7705025672912598
+      ],
+      "actor_max_param_diff": 0,
+      "critic_max_param_diff": 0,
+      "all_ranks_finite": true,
+      "actor_updated": true,
+      "losses_finite": true,
+      "min_obs_diff": 0,
+      "used_mib": [
+        1647.3046875
+      ],
+      "torch_peak_mib": [
+        22.896484375
+      ]
+    },
+    "method": "5 updates at 512 worlds. Before and after pairs in a warm process. The initial profiles used separate processes before any changes. G1 after uses fixed-budget replay and parallel reset. Hand after groups four graph replays."
+  },
+  "tuning": {
+    "g1_ms": {
+      "gpu": 1,
+      "nworld": 512,
+      "method": "8 zero-action policy steps then 5 warmup calls and three groups of 60 calls per option (3 calls per group for eager). Barrier at group boundaries. Reference filter is PLANE|SPHERE|OBB. AABB replaces OBB. Captured sense includes Warp capture of the BVH and rays only.",
+      "nacon": 11838,
+      "forward_conditional": [
+        11.3153629625837,
+        11.280377550671497,
+        11.332095259179672
+      ],
+      "forward_fixed": [
+        7.582470184812943,
+        7.574716582894325,
+        7.561608652273814
+      ],
+      "forward_nxn_aabb": [
+        11.27623642484347,
+        11.406960804015398,
+        11.465004862596592
+      ],
+      "forward_nxn_plane_sphere": [
+        11.637924828877052,
+        11.54527384787798,
+        11.475667140136162
+      ],
+      "forward_sap_tile": [
+        30.406780323634546,
+        30.393998821576435,
+        30.321514916916687
+      ],
+      "forward_conditional_repeat": [
+        11.30633425588409,
+        11.33661437779665,
+        11.412688748290142
+      ],
+      "forward_eager": [
+        13.907177373766899,
+        14.036568502585093,
+        13.9799943814675
+      ],
+      "sense": [
+        2.2276979871094227,
+        2.135829379161199,
+        2.1377941903968654
+      ],
+      "sense_kernel": [
+        0.18777608250578245,
+        0.18391013145446777,
+        0.18236199393868446
+      ],
+      "sense_captured": [
+        1.853454268227021,
+        1.7841219902038574,
+        1.8082893763979275
+      ]
+    },
+    "reset_and_step_ms": {
+      "gpu": 2,
+      "nworld": 512,
+      "method": "Three groups after warmup. 100 repeated masked resets per group with every 97th world selected, or 64 steps after 8 warmup steps.",
+      "g1_serial": {
+        "contacts": 11705,
+        "reset_ms": [
+          3.88998556882143,
+          3.8808703050017357,
+          3.884882554411888
+        ]
+      },
+      "g1_parallel": {
+        "contacts": 11705,
+        "reset_ms": [
+          0.37360383197665215,
+          0.3744889982044697,
+          0.3938474506139755
+        ]
+      },
+      "block_serial": {
+        "contacts": 5060,
+        "reset_ms": [
+          1.82459132745862,
+          1.8175318092107773,
+          1.813036184757948
+        ]
+      },
+      "block_parallel": {
+        "contacts": 5060,
+        "reset_ms": [
+          0.3752773813903332,
+          0.374640803784132,
+          0.37470387294888496
+        ]
+      },
+      "free_serial": {
+        "contacts": 0,
+        "reset_ms": [
+          0.26535486802458763,
+          0.26244405657052994,
+          0.2632194384932518
+        ]
+      },
+      "free_parallel": {
+        "contacts": 0,
+        "reset_ms": [
+          0.3740987740457058,
+          0.3739916533231735,
+          0.3903653658926487
+        ]
+      },
+      "block_conditional": {
+        "contacts": 3584,
+        "step_ms": [
+          3.32228557090275,
+          3.320686984807253,
+          3.403481066925451
+        ]
+      },
+      "block_fixed": {
+        "contacts": 3584,
+        "step_ms": [
+          4.387664928799495,
+          4.423153819516301,
+          4.39202442066744
+        ]
+      },
+      "free_conditional": {
+        "contacts": 0,
+        "step_ms": [
+          2.3699999728705734,
+          2.390483219642192,
+          2.3871416924521327
+        ]
+      },
+      "free_fixed": {
+        "contacts": 0,
+        "step_ms": [
+          3.3161063911393285,
+          3.3101231674663723,
+          3.30949982162565
+        ]
+      }
+    },
+    "hand_four_steps_ms": {
+      "gpu": 1,
+      "nworld": 512,
+      "groups_of": 48,
+      "base": [
+        9.198806481435895,
+        9.314080545057854,
+        9.266342540892461,
+        9.27855489620318
+      ],
+      "repeat": [
+        8.86835747708877,
+        8.900769598161181,
+        8.97289797042807,
+        8.879201991173128
+      ],
+      "fused": [
+        8.907362081420919,
+        8.905945035318533,
+        9.236296017964682,
+        8.926147439827522
+      ],
+      "base2": [
+        9.437441088569662,
+        9.322631172835827,
+        9.229845910643538,
+        9.216842901272079
+      ],
+      "description": "512 worlds on GPU 1. Separate steps, four sequential replays per fence pair, fused four-step graph and separate steps again. Each group covers 48 four-step actions with control 0.1."
+    },
+    "block_while_guard": {
+      "gpu": 3,
+      "nworld": 512,
+      "env": "EKTRO_MUSA_WHILE_GUARD",
+      "trials": [
+        {
+          "flag": "auto",
+          "step_ms": [
+            3.2670814835000783,
+            3.2702088356018066,
+            3.2981624535750598
+          ],
+          "nacon": 3584
+        },
+        {
+          "flag": "1",
+          "step_ms": [
+            3.315519221359864,
+            3.3003094722516835,
+            3.30656990990974
+          ],
+          "nacon": 3584
+        },
+        {
+          "flag": "auto",
+          "step_ms": [
+            3.2982465345412493,
+            3.2716440327931195,
+            3.3124107867479324
+          ],
+          "nacon": 3584
+        }
+      ],
+      "description": "Conditional solver, 8 warmup and 64 measured steps, plain physics without contact monitoring."
+    }
+  },
+  "previous_campaign": {
+    "platform": {
+      "gpu": "MTT S5000",
+      "arch": "mp_31",
+      "musa": "5.2.0",
+      "python": "3.10.12",
+      "single_gpu": 1,
+      "distributed_gpus": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "launcher_mode": "isolated",
+      "warp_mempools_training": false
+    },
+    "versions": {
+      "torch": "2.11.0.post2",
+      "torch_musa": "2.11.0.post2",
+      "torchada": "0.1.83",
+      "ektro-lang": "1.0.0",
+      "mujoco-ektro": "3.10.0",
+      "mujoco-warp": "3.10.0.3",
+      "mujoco": "3.10.0",
+      "warp-lang": "1.21.0.dev0+musa52.mp31",
+      "mjlab": "1.5.3",
+      "rsl-rl-lib": "5.4.0",
+      "gymnasium-robotics": "1.4.2",
+      "tensordict": "0.15.6"
+    },
+    "metrics": {
+      "wall_s": "Synchronized runner.learn including iteration 1, or timed simulation loop",
+      "steady_s": "runner.learn after iteration 1",
+      "mean_reward": "Mean per policy step over environments and ranks in each iteration",
+      "used_mib": "Device total minus free at end of training per rank, includes other allocations",
+      "torch_peak_mib": "Peak torch allocator bytes / 2^20 during learning by rank",
+      "phys_fps": "Aggregate physics world-steps/s",
+      "env_fps": "Aggregate policy transitions/s"
+    },
+    "hand": {
+      "asset": "gymnasium_robotics/envs/assets/hand/reach.xml",
+      "nv": 24,
+      "nu": 20,
+      "ntendon": 44,
+      "disableflags": [
+        "multiccd",
+        "nativeccd"
+      ],
+      "timestep_s": 0.002,
+      "iterations": 20,
+      "integrator": "implicitfast",
+      "nconmax": 64,
+      "njmax": 256,
+      "throughput_warmup_steps": 10,
+      "ppo_task": "joint posture tracking",
+      "episode_steps": 96
+    },
+    "runs": [
+      {
+        "backend": "ektro",
+        "test": "parity",
+        "results": [
+          {
+            "task": "Mjlab-Cartpole-Balance",
+            "nv": 2,
+            "nu": 1,
+            "nworld": 4,
+            "steps": 8,
+            "graph": true,
+            "partial_reset": true,
+            "max_abs_qpos": 1.899530706339636e-10,
+            "max_abs_qvel": 6.3877426681457905e-09
+          },
+          {
+            "task": "Mjlab-Velocity-Flat-Unitree-G1",
+            "nv": 35,
+            "nu": 29,
+            "nworld": 4,
+            "steps": 8,
+            "graph": true,
+            "partial_reset": true,
+            "max_abs_qpos": 9.882490958901258e-08,
+            "max_abs_qvel": 8.60709924798038e-06
+          },
+          {
+            "task": "ShadowHand",
+            "nv": 24,
+            "nu": 20,
+            "nworld": 4,
+            "steps": 8,
+            "graph": true,
+            "partial_reset": true,
+            "max_abs_qpos": 9.205822276356357e-10,
+            "max_abs_qvel": 7.555737779885163e-08
+          }
+        ]
+      },
+      {
+        "backend": "warp",
+        "test": "g1",
+        "results": {
+          "task": "Mjlab-Velocity-Flat-Unitree-G1",
+          "graph": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 85.19281809404492,
+          "env_fps": 1730.850126793814,
+          "phys_fps": 6923.400507175256,
+          "steady_s": 75.67182113043964,
+          "steady_env_fps": 1786.2395536510685,
+          "steady_phys_fps": 7144.958214604274,
+          "mean_reward": [
+            -0.10644595324993134,
+            -0.13118363916873932,
+            -0.12728074193000793,
+            -0.12086337059736252,
+            -0.12886947393417358,
+            -0.12263994663953781,
+            -0.12455608695745468,
+            -0.12131749093532562,
+            -0.12194540351629257,
+            -0.12079804390668869,
+            -0.11962635815143585,
+            -0.12101536989212036
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            2015.3671875
+          ],
+          "torch_peak_mib": [
+            77.08740234375
+          ]
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "g1",
+        "results": {
+          "task": "Mjlab-Velocity-Flat-Unitree-G1",
+          "graph": true,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 30.27740752696991,
+          "env_fps": 4870.165976682517,
+          "phys_fps": 19480.663906730068,
+          "steady_s": 26.715478606522083,
+          "steady_env_fps": 5059.538778654007,
+          "steady_phys_fps": 20238.155114616027,
+          "mean_reward": [
+            -0.10651576519012451,
+            -0.1310286521911621,
+            -0.127542182803154,
+            -0.12099062651395798,
+            -0.13082483410835266,
+            -0.12171810865402222,
+            -0.12682639062404633,
+            -0.12205708026885986,
+            -0.12089897692203522,
+            -0.12312152236700058,
+            -0.11889239400625229,
+            -0.12102735042572021
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            2146.66796875
+          ],
+          "torch_peak_mib": [
+            77.08740234375
+          ]
+        }
+      },
+      {
+        "backend": "warp",
+        "test": "g1",
+        "results": {
+          "task": "Mjlab-Velocity-Flat-Unitree-G1",
+          "graph": false,
+          "ranks": 4,
+          "distributed": "mccl",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 102.86257180571556,
+          "env_fps": 5734.097346059419,
+          "phys_fps": 22936.389384237675,
+          "steady_s": 92.49878314882517,
+          "steady_env_fps": 5845.179596904428,
+          "steady_phys_fps": 23380.71838761771,
+          "mean_reward": [
+            -0.10583068430423737,
+            -0.13066315650939941,
+            -0.12767979502677917,
+            -0.12040184438228607,
+            -0.12725907564163208,
+            -0.11847284436225891,
+            -0.12108979374170303,
+            -0.11701755225658417,
+            -0.11735391616821289,
+            -0.11655193567276001,
+            -0.11444009840488434,
+            -0.11446826159954071
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 2.8267974853515625,
+          "used_mib": [
+            2533.75390625,
+            2562.484375,
+            2562.484375,
+            2562.484375
+          ],
+          "torch_peak_mib": [
+            77.08837890625,
+            77.08837890625,
+            77.08837890625,
+            77.08837890625
+          ]
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "g1",
+        "results": {
+          "task": "Mjlab-Velocity-Flat-Unitree-G1",
+          "graph": true,
+          "ranks": 4,
+          "distributed": "mccl",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 31.7745329067111,
+          "env_fps": 18562.790576078718,
+          "phys_fps": 74251.16230431487,
+          "steady_s": 27.53894155099988,
+          "steady_env_fps": 19632.99856672848,
+          "steady_phys_fps": 78531.99426691391,
+          "mean_reward": [
+            -0.10592418164014816,
+            -0.13064132630825043,
+            -0.1275482475757599,
+            -0.12107376754283905,
+            -0.12653863430023193,
+            -0.1181173324584961,
+            -0.12069764733314514,
+            -0.11685100197792053,
+            -0.1165800541639328,
+            -0.11554098129272461,
+            -0.11430305242538452,
+            -0.11388083547353745
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 2.8267974853515625,
+          "used_mib": [
+            2653.0234375,
+            2681.75390625,
+            2679.75390625,
+            2681.75390625
+          ],
+          "torch_peak_mib": [
+            77.08837890625,
+            77.08837890625,
+            77.08837890625,
+            77.08837890625
+          ]
+        }
+      },
+      {
+        "backend": "warp",
+        "test": "hand",
+        "results": [
+          {
+            "nworld": 64,
+            "steps": 100,
+            "graph": false,
+            "wall_s": 2.7105285581201315,
+            "phys_fps": 2361.163095229912
+          },
+          {
+            "nworld": 512,
+            "steps": 100,
+            "graph": false,
+            "wall_s": 3.4165057986974716,
+            "phys_fps": 14986.071447477063
+          },
+          {
+            "nworld": 2048,
+            "steps": 100,
+            "graph": false,
+            "wall_s": 4.473089149221778,
+            "phys_fps": 45784.91355032144
+          },
+          {
+            "nworld": 4096,
+            "steps": 100,
+            "graph": false,
+            "wall_s": 5.654266506433487,
+            "phys_fps": 72440.87266384643
+          }
+        ]
+      },
+      {
+        "backend": "ektro",
+        "test": "hand",
+        "results": [
+          {
+            "nworld": 64,
+            "steps": 100,
+            "graph": true,
+            "wall_s": 0.19815988093614578,
+            "phys_fps": 32297.15303503997
+          },
+          {
+            "nworld": 512,
+            "steps": 100,
+            "graph": true,
+            "wall_s": 0.22820053063333035,
+            "phys_fps": 224364.07074910574
+          },
+          {
+            "nworld": 2048,
+            "steps": 100,
+            "graph": true,
+            "wall_s": 0.32895793579518795,
+            "phys_fps": 622571.9999881998
+          },
+          {
+            "nworld": 4096,
+            "steps": 100,
+            "graph": true,
+            "wall_s": 0.5082685258239508,
+            "phys_fps": 805873.232728704
+          }
+        ]
+      },
+      {
+        "backend": "warp",
+        "test": "hand-state",
+        "results": {
+          "nworld": 4096,
+          "steps": 110,
+          "graph": false,
+          "max_abs_qpos": 1.6888337478482285e-08,
+          "max_abs_qvel": 1.976579548923496e-07,
+          "max_joint_motion": 0.09563146531581879,
+          "cpu_peak_contacts": 0
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "hand-state",
+        "results": {
+          "nworld": 4096,
+          "steps": 110,
+          "graph": true,
+          "max_abs_qpos": 1.6888337478482285e-08,
+          "max_abs_qvel": 1.9020737429542578e-07,
+          "max_joint_motion": 0.09563146531581879,
+          "cpu_peak_contacts": 0
+        }
+      },
+      {
+        "backend": "warp",
+        "test": "hand-ppo",
+        "results": {
+          "task": "ShadowHand",
+          "graph": false,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 6,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 27.615145847201347,
+          "env_fps": 2669.8392399572263,
+          "phys_fps": 10679.356959828905,
+          "steady_s": 18.516071125864983,
+          "steady_env_fps": 3318.198530474149,
+          "steady_phys_fps": 13272.794121896595,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726661562919617,
+            0.7794310450553894,
+            0.7704672813415527,
+            0.7574805021286011
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1210.70703125
+          ],
+          "torch_peak_mib": [
+            22.908203125
+          ]
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "hand-ppo",
+        "results": {
+          "task": "ShadowHand",
+          "graph": true,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 6,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 7.542074955999851,
+          "env_fps": 9775.559170404174,
+          "phys_fps": 39102.2366816167,
+          "steady_s": 3.5662806034088135,
+          "steady_env_fps": 17228.033021650863,
+          "steady_phys_fps": 68912.13208660345,
+          "mean_reward": [
+            0.4806686341762543,
+            0.7092129588127136,
+            0.7726661562919617,
+            0.7794310450553894,
+            0.7705024480819702,
+            0.7572588920593262
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1547.9140625
+          ],
+          "torch_peak_mib": [
+            22.908203125
+          ]
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "vision",
+        "results": {
+          "nworld": 4,
+          "graph": true,
+          "zero_copy": true,
+          "rgb_std": 0.133233904838562,
+          "changed": true,
+          "geom_ids": 33,
+          "pixels": 16384,
+          "mismatched_ids": 0,
+          "matched_hits": 12438,
+          "mean_depth_error_m": 8.024068141277947e-07,
+          "max_depth_error_m": 3.725547620092584e-05
+        }
+      }
+    ],
+    "cartpole_smoke": {
+      "num_envs": 16,
+      "steps_per_mode": 10,
+      "graph_final_mean_reward": 0.04942232370376587,
+      "injected_capture_failure": true,
+      "eager_final_mean_reward": 0.049436502158641815,
+      "expanded_geom_size_and_rgba_ptr_match": true
+    },
+    "cleanup": {
+      "temporary_directory_removed": true,
+      "baseline_mib": [
+        35,
+        35,
+        35,
+        35
+      ],
+      "after_mib": [
+        35,
+        35,
+        35,
+        35
+      ],
+      "remaining_benchmark_gpu_processes": 0
+    }
+  },
+  "cleanup": {
+    "temporary_directory_removed": true,
+    "physical_gpu_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "baseline_mib": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "baseline_utilization_percent": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "after_mib": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "after_utilization_percent": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "regression": {
+    "extra_contact_runs": [
+      {
+        "backend": "ektro",
+        "test": "hand-contact",
+        "results": {
+          "parity": {
+            "physics_steps_checked": 72,
+            "min_nacon": 28,
+            "mean_contacts_per_world": 9.041666666666666,
+            "mean_digit_contacts_per_world": 9.041666666666666,
+            "min_distinct_digits": 4,
+            "mean_distinct_digits": 4,
+            "peak_nefc": 88,
+            "nworld": 4,
+            "cpu_ncon": [
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              7,
+              7,
+              7,
+              7,
+              7,
+              7
+            ],
+            "exact_pairs": true,
+            "max_abs_qpos": 4.794491152992214e-06,
+            "max_abs_qvel": 6.094687393054521e-05,
+            "cube_motion_m": 0.007522532343451081
+          },
+          "throughput": [
+            {
+              "physics_steps_checked": 64,
+              "min_nacon": 448,
+              "mean_contacts_per_world": 8.921875,
+              "mean_digit_contacts_per_world": 8.921875,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88,
+              "nworld": 64,
+              "steps": 64,
+              "wall_s": 0.206168532371521,
+              "graph": true,
+              "phys_fps": 19867.241391712014,
+              "used_mib": 1026.87109375
+            },
+            {
+              "physics_steps_checked": 64,
+              "min_nacon": 3584,
+              "mean_contacts_per_world": 8.921875,
+              "mean_digit_contacts_per_world": 8.921875,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88,
+              "nworld": 512,
+              "steps": 64,
+              "wall_s": 0.23102406412363052,
+              "graph": true,
+              "phys_fps": 141838.03806024505,
+              "used_mib": 1289.37109375
+            },
+            {
+              "physics_steps_checked": 64,
+              "min_nacon": 14336,
+              "mean_contacts_per_world": 8.921875,
+              "mean_digit_contacts_per_world": 8.921875,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88,
+              "nworld": 2048,
+              "steps": 64,
+              "wall_s": 0.362717691808939,
+              "graph": true,
+              "phys_fps": 361360.9232742967,
+              "used_mib": 2157.08984375
+            },
+            {
+              "physics_steps_checked": 64,
+              "min_nacon": 28672,
+              "mean_contacts_per_world": 8.921875,
+              "mean_digit_contacts_per_world": 8.921875,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88,
+              "nworld": 4096,
+              "steps": 64,
+              "wall_s": 0.5842625964432955,
+              "graph": true,
+              "phys_fps": 448674.9649828763,
+              "used_mib": 3341.40234375
+            }
+          ]
+        }
+      },
+      {
+        "backend": "ektro",
+        "test": "hand-contact-ppo",
+        "results": {
+          "task": "ShadowHand-Block",
+          "contact": {
+            "eval_before": {
+              "reward": 0.4385072588920593,
+              "mean_position_error_m": 0.0039040949195623398,
+              "mean_angle_error_rad": 0.1726154386997223,
+              "physics_steps_checked": 64,
+              "min_nacon": 3584,
+              "mean_contacts_per_world": 9.125,
+              "mean_digit_contacts_per_world": 9.125,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88
+            },
+            "training": {
+              "physics_steps_checked": 1152,
+              "min_nacon": 3290,
+              "mean_contacts_per_world": 8.901246812608507,
+              "mean_digit_contacts_per_world": 8.901246812608507,
+              "min_distinct_digits": 2,
+              "mean_distinct_digits": 3.985115898980035,
+              "peak_nefc": 89
+            },
+            "eval_after": {
+              "reward": 0.5628610849380493,
+              "mean_position_error_m": 0.0053411321714520454,
+              "mean_angle_error_rad": 0.12810008227825165,
+              "physics_steps_checked": 64,
+              "min_nacon": 4608,
+              "mean_contacts_per_world": 9.984375,
+              "mean_digit_contacts_per_world": 9.984375,
+              "min_distinct_digits": 4,
+              "mean_distinct_digits": 4,
+              "peak_nefc": 88
+            }
+          },
+          "graph": true,
+          "graph_conditional": true,
+          "parallel_reset": true,
+          "ranks": 1,
+          "distributed": "single",
+          "envs_per_rank": 512,
+          "iterations": 12,
+          "rollout": 24,
+          "decimation": 4,
+          "seed": 42,
+          "wall_s": 9.977761158719659,
+          "env_fps": 14778.465595073583,
+          "phys_fps": 59113.86238029433,
+          "steady_s": 7.595476318150759,
+          "steady_env_fps": 17795.8556301455,
+          "steady_phys_fps": 71183.422520582,
+          "mean_reward": [
+            0.43215060234069824,
+            0.4279812276363373,
+            0.44306516647338867,
+            0.44273829460144043,
+            0.4501970708370209,
+            0.45278388261795044,
+            0.4622412323951721,
+            0.4720282554626465,
+            0.47722476720809937,
+            0.49648576974868774,
+            0.4945087432861328,
+            0.5219874382019043
+          ],
+          "actor_max_param_diff": 0,
+          "critic_max_param_diff": 0,
+          "all_ranks_finite": true,
+          "actor_updated": true,
+          "losses_finite": true,
+          "min_obs_diff": 0,
+          "used_mib": [
+            1583.55859375
+          ],
+          "torch_peak_mib": [
+            22.93115234375
+          ]
+        }
+      }
+    ],
+    "gpu_ids": [
+      2
+    ],
+    "g1_without_output": {
+      "gpu_ids": [
+        3
+      ],
+      "iterations": 2,
+      "passed": true
+    },
+    "eight_gpu_execution": true
+  }
+}

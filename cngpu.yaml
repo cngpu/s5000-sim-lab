@@ -3,7 +3,7 @@ name: s5000-sim-lab
 repo: https://github.com/cngpu/s5000-sim-lab
 hardware: mtt-s5000
 status: verified
-summary: Open-source GPU robotics simulation & embodied RL stack on MTT S5000 (warp-musa -> mujoco_warp -> mjlab, 118,896 FPS native mp_31 SMEM-BVH2 vision, 8-GPU MCCL PPO, optional cycles_musa PBR Replicator bridge).
+summary: Open-source GPU robotics simulation & embodied RL stack on MTT S5000 (warp-musa & optional MuJoCo-Ektro -> mjlab 53.1K steady env FPS 8-GPU G1 / 457K phys FPS active-contact Shadow Hand, 118,896 FPS native mp_31 SMEM-BVH2 vision, multi-GPU LambdaRender-Ektro ReLAX+TAA & 3DGS PBR Replicator).
 scope:
   - robotics
   - gpu-physics
@@ -14,6 +14,8 @@ scope:
 frameworks:
   - Warp
   - MuJoCo Warp
+  - MuJoCo Ektro
+  - LambdaRender Ektro
   - MjLab
   - RSL-RL
   - Viser
@@ -44,12 +46,18 @@ provides:
     tasks: [rl, ppo, multi-gpu, mccl, robotics, mjlab, rsl-rl, distributed]
     repo_path: sim_integration/distributed
     verify_cmd: python3 sim_integration/distributed/verify_dist_rl_s5000.py
+  - id: s5000-ektro-rl
+    name: Optional MuJoCo-Ektro High-Speed RL & Dexterous Hand Backend for MjLab
+    tasks: [robotics, physics, ektro, mujoco, mjlab, rl, ppo, multi-gpu, dexterous-hand]
+    repo_path: sim_integration/ektro
+    python_module: sim_integration.ektro
+    verify_cmd: bash sim_integration/distributed/launch_s5000_dist.sh --gpus 0 -- -m sim_integration.ektro.verify_ektro_rl_s5000 --backend ektro --test parity
   - id: s5000-pbr-replicator
-    name: Photorealistic PBR Replicator Bridge (mjlab -> cycles_musa)
-    tasks: [pbr, replicator, synthetic-data, rendering, blender, cycles, robotics, headless]
+    name: Photorealistic PBR Replicator Bridge (LambdaRender-Ektro ReLAX+TAA / 3DGS + cycles_musa)
+    tasks: [pbr, replicator, r2s2r, 3dgs, synthetic-data, rendering, lambdarender, blender, cycles, robotics, headless]
     repo_path: sim_integration/replicator
     python_module: sim_integration.replicator
-    verify_cmd: python3 sim_integration/replicator/verify_replicator_s5000.py
+    verify_cmd: python3 sim_integration/replicator/verify_lambdarender_s5000.py --gpus 0,1 --export-python .venv-s5000-ektro/bin/python
   - id: s5000-viser-3d
     name: Headless Browser 3D Robotics Viewer (Viser / mjviser)
     tasks: [visualization, 3d-viewer, viser, headless, robotics, debugging]

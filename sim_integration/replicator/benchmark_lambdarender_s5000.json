@@ -1,0 +1,550 @@
+{
+  "pipeline": "s5000-sim-lab + LambdaRender-Ektro (Native Multi-GPU Persistent R2S2R PBR + GPU ReLAX/TAA + Multi-View + 3DGS on MTT S5000)",
+  "hardware": "2x Moore Threads MTT S5000 (mp_31, 80 GiB each, MUSA 5.2.0)",
+  "runtime": "mt-lambdarender-ektro 1.0.0 + ektro-lang 1.0.0 + OIDN 2.5.0 (zero Blender, zero Docker, zero temp PNGs)",
+  "task": "Mjlab-Velocity-Flat-Unitree-G1",
+  "trajectory": {
+    "num_frames": 48,
+    "fps": 24.0,
+    "num_geoms": 36,
+    "num_meshes": 35,
+    "policy_mode": "gait",
+    "hero_frame": 16
+  },
+  "benchmarks_640x360_16spp": {
+    "raw_1gpu": {
+      "num_gpus": 1,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 16,
+      "denoise": "none",
+      "pool_init_wall_s": 3.3105,
+      "render_wall_s": 7.276,
+      "steady_fps": 6.597,
+      "mean_worker_frame_ms": 147.93,
+      "p50_worker_frame_ms": 146.55,
+      "dispatch_mode": "dynamic_round_robin",
+      "mp4_pipe_encode_overhead_s": 0.1975,
+      "mp4_size_mb": 1.241,
+      "peak_vram_delta_mib_per_gpu": [
+        3544
+      ],
+      "max_gpu_vram_delta_mib": 3544
+    },
+    "raw_2gpu": {
+      "num_gpus": 2,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 16,
+      "denoise": "none",
+      "pool_init_wall_s": 3.2591,
+      "render_wall_s": 3.836,
+      "steady_fps": 12.513,
+      "mean_worker_frame_ms": 150.98,
+      "p50_worker_frame_ms": 148.7,
+      "dispatch_mode": "dynamic_round_robin",
+      "mp4_pipe_encode_overhead_s": 0.2009,
+      "mp4_size_mb": 1.241,
+      "peak_vram_delta_mib_per_gpu": [
+        3072,
+        3068
+      ],
+      "max_gpu_vram_delta_mib": 3072
+    },
+    "raw_2gpu_scaling": {
+      "speedup_vs_1gpu": 1.897,
+      "scaling_efficiency_pct": 94.84
+    },
+    "oidn_1gpu": {
+      "num_gpus": 1,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 16,
+      "denoise": "oidn",
+      "pool_init_wall_s": 3.484,
+      "render_wall_s": 8.0545,
+      "steady_fps": 5.959,
+      "mean_worker_frame_ms": 164.58,
+      "p50_worker_frame_ms": 166.08,
+      "dispatch_mode": "dynamic_round_robin",
+      "mp4_pipe_encode_overhead_s": 0.1785,
+      "mp4_size_mb": 0.343,
+      "peak_vram_delta_mib_per_gpu": [
+        4740
+      ],
+      "max_gpu_vram_delta_mib": 4740
+    },
+    "oidn_2gpu_pass1": {
+      "num_gpus": 2,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 16,
+      "denoise": "oidn",
+      "pool_init_wall_s": 3.4783,
+      "render_wall_s": 4.4761,
+      "steady_fps": 10.724,
+      "mean_worker_frame_ms": 176.47,
+      "p50_worker_frame_ms": 176.56,
+      "dispatch_mode": "dynamic_round_robin",
+      "mp4_pipe_encode_overhead_s": 0.1624,
+      "mp4_size_mb": 0.343,
+      "peak_vram_delta_mib_per_gpu": [
+        4884,
+        4884
+      ],
+      "max_gpu_vram_delta_mib": 4884
+    },
+    "oidn_2gpu_pass2_amortized": {
+      "num_gpus": 2,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 16,
+      "denoise": "oidn",
+      "pool_init_wall_s": 3.4783,
+      "render_wall_s": 4.2702,
+      "steady_fps": 11.241,
+      "mean_worker_frame_ms": 172.0,
+      "p50_worker_frame_ms": 172.65,
+      "dispatch_mode": "dynamic_round_robin",
+      "mp4_pipe_encode_overhead_s": 0.1681,
+      "mp4_size_mb": 0.343
+    },
+    "oidn_2gpu_scaling": {
+      "pass1_speedup_vs_1gpu": 1.8,
+      "pass1_scaling_efficiency_pct": 89.98,
+      "pass2_amortized_speedup_vs_1gpu": 1.886,
+      "pass2_amortized_scaling_efficiency_pct": 94.32,
+      "pass2_reinit_s": 0.0
+    },
+    "hero_960x540_64spp_oidn": {
+      "render_ms": 1129.9,
+      "pool_init_wall_s": 4.1554
+    }
+  },
+  "benchmarks_640x360_gpu_relax_taa": {
+    "relax_4spp": {
+      "1gpu": {
+        "num_gpus": 1,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax",
+        "pool_init_wall_s": 4.2779,
+        "render_wall_s": 4.5835,
+        "steady_fps": 10.472,
+        "mean_worker_frame_ms": 92.74,
+        "p50_worker_frame_ms": 93.76,
+        "dispatch_mode": "contiguous_temporal",
+        "mp4_pipe_encode_overhead_s": 0.1558,
+        "mp4_size_mb": 0.429,
+        "peak_vram_delta_mib_per_gpu": [
+          2526
+        ],
+        "max_gpu_vram_delta_mib": 2526
+      },
+      "2gpu_pass1": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax",
+        "pool_init_wall_s": 4.2914,
+        "render_wall_s": 2.6999,
+        "steady_fps": 17.779,
+        "mean_worker_frame_ms": 91.97,
+        "p50_worker_frame_ms": 92.53,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.1599,
+        "mp4_size_mb": 0.43,
+        "peak_vram_delta_mib_per_gpu": [
+          3046,
+          3046
+        ],
+        "max_gpu_vram_delta_mib": 3046
+      },
+      "2gpu_pass2_amortized": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax",
+        "pool_init_wall_s": 4.2914,
+        "render_wall_s": 2.6517,
+        "steady_fps": 18.102,
+        "mean_worker_frame_ms": 91.98,
+        "p50_worker_frame_ms": 93.04,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.1726,
+        "mp4_size_mb": 0.431
+      },
+      "2gpu_speedup_vs_1gpu": 1.698,
+      "2gpu_scaling_efficiency_pct": 84.89,
+      "speedup_vs_oidn_16spp_1gpu": 1.76,
+      "speedup_vs_oidn_16spp_2gpu": 1.61,
+      "temporal_smoothness": {
+        "min_pixel_std": 27.53,
+        "mean_pixel_std": 36.55,
+        "mean_interframe_l1": 5.033,
+        "max_interframe_l1": 8.438,
+        "chunk_boundary_idx": 23,
+        "chunk_boundary_l1": 8.155,
+        "chunk_boundary_to_mean_ratio": 1.62,
+        "boundary_frame_1gpu_vs_2gpu_l1": 3.007
+      }
+    },
+    "relax_taa_4spp": {
+      "1gpu": {
+        "num_gpus": 1,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.1671,
+        "render_wall_s": 4.4497,
+        "steady_fps": 10.787,
+        "mean_worker_frame_ms": 90.3,
+        "p50_worker_frame_ms": 90.89,
+        "dispatch_mode": "contiguous_temporal",
+        "mp4_pipe_encode_overhead_s": 0.1395,
+        "mp4_size_mb": 0.28,
+        "peak_vram_delta_mib_per_gpu": [
+          2954
+        ],
+        "max_gpu_vram_delta_mib": 2954
+      },
+      "2gpu_pass1": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.2116,
+        "render_wall_s": 2.7073,
+        "steady_fps": 17.73,
+        "mean_worker_frame_ms": 94.12,
+        "p50_worker_frame_ms": 94.66,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.15,
+        "mp4_size_mb": 0.284,
+        "peak_vram_delta_mib_per_gpu": [
+          3536,
+          3540
+        ],
+        "max_gpu_vram_delta_mib": 3540
+      },
+      "2gpu_pass2_amortized": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 4,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.2116,
+        "render_wall_s": 2.5631,
+        "steady_fps": 18.727,
+        "mean_worker_frame_ms": 90.32,
+        "p50_worker_frame_ms": 90.91,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.1422,
+        "mp4_size_mb": 0.283
+      },
+      "2gpu_speedup_vs_1gpu": 1.644,
+      "2gpu_scaling_efficiency_pct": 82.18,
+      "speedup_vs_oidn_16spp_1gpu": 1.81,
+      "speedup_vs_oidn_16spp_2gpu": 1.67,
+      "temporal_smoothness": {
+        "min_pixel_std": 26.88,
+        "mean_pixel_std": 36.02,
+        "mean_interframe_l1": 4.384,
+        "max_interframe_l1": 7.766,
+        "chunk_boundary_idx": 23,
+        "chunk_boundary_l1": 7.686,
+        "chunk_boundary_to_mean_ratio": 1.753,
+        "boundary_frame_1gpu_vs_2gpu_l1": 3.956
+      }
+    },
+    "relax_taa_2spp": {
+      "1gpu": {
+        "num_gpus": 1,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 2,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.15,
+        "render_wall_s": 4.1494,
+        "steady_fps": 11.568,
+        "mean_worker_frame_ms": 84.05,
+        "p50_worker_frame_ms": 83.16,
+        "dispatch_mode": "contiguous_temporal",
+        "mp4_pipe_encode_overhead_s": 0.1412,
+        "mp4_size_mb": 0.28,
+        "peak_vram_delta_mib_per_gpu": [
+          2198
+        ],
+        "max_gpu_vram_delta_mib": 2198
+      },
+      "2gpu_pass1": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 2,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.1976,
+        "render_wall_s": 2.5886,
+        "steady_fps": 18.543,
+        "mean_worker_frame_ms": 85.45,
+        "p50_worker_frame_ms": 83.34,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.1456,
+        "mp4_size_mb": 0.282,
+        "peak_vram_delta_mib_per_gpu": [
+          2814,
+          2818
+        ],
+        "max_gpu_vram_delta_mib": 2818
+      },
+      "2gpu_pass2_amortized": {
+        "num_gpus": 2,
+        "num_frames": 48,
+        "width": 640,
+        "height": 360,
+        "spp": 2,
+        "denoise": "relax+taa",
+        "pool_init_wall_s": 4.1976,
+        "render_wall_s": 2.5392,
+        "steady_fps": 18.904,
+        "mean_worker_frame_ms": 85.25,
+        "p50_worker_frame_ms": 83.64,
+        "dispatch_mode": "contiguous_temporal",
+        "temporal_warmup_frames": 3,
+        "mp4_pipe_encode_overhead_s": 0.1424,
+        "mp4_size_mb": 0.283
+      },
+      "2gpu_speedup_vs_1gpu": 1.603,
+      "2gpu_scaling_efficiency_pct": 80.15,
+      "speedup_vs_oidn_16spp_1gpu": 1.94,
+      "speedup_vs_oidn_16spp_2gpu": 1.68,
+      "temporal_smoothness": {
+        "min_pixel_std": 27.11,
+        "mean_pixel_std": 36.32,
+        "mean_interframe_l1": 4.374,
+        "max_interframe_l1": 7.943,
+        "chunk_boundary_idx": 23,
+        "chunk_boundary_l1": 7.943,
+        "chunk_boundary_to_mean_ratio": 1.816
+      }
+    }
+  },
+  "relax_taa_4spp_vs_oidn_16spp_hero_l1": 6.95,
+  "multiview_bvh_reuse_3cam": {
+    "view_presets": [
+      "main",
+      "elevated",
+      "front_close"
+    ],
+    "pass1_2gpu": {
+      "num_gpus": 2,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 4,
+      "denoise": "relax",
+      "pool_init_wall_s": 4.1714,
+      "render_wall_s": 5.8398,
+      "steady_fps": 8.22,
+      "mean_worker_frame_ms": 209.45,
+      "p50_worker_frame_ms": 212.3,
+      "dispatch_mode": "contiguous_temporal",
+      "temporal_warmup_frames": 3,
+      "num_views": 3,
+      "total_views_rendered": 144,
+      "effective_view_fps": 24.659,
+      "mean_bvh_update_ms": 43.67,
+      "mean_views_render_ms": 165.78,
+      "peak_vram_delta_mib_per_gpu": [
+        4944,
+        4952
+      ],
+      "max_gpu_vram_delta_mib": 4952
+    },
+    "pass2_warm_2gpu": {
+      "num_gpus": 2,
+      "num_frames": 48,
+      "width": 640,
+      "height": 360,
+      "spp": 4,
+      "denoise": "relax",
+      "pool_init_wall_s": 4.1714,
+      "render_wall_s": 5.4902,
+      "steady_fps": 8.743,
+      "mean_worker_frame_ms": 197.85,
+      "p50_worker_frame_ms": 200.6,
+      "dispatch_mode": "contiguous_temporal",
+      "temporal_warmup_frames": 3,
+      "num_views": 3,
+      "total_views_rendered": 144,
+      "effective_view_fps": 26.228,
+      "mean_bvh_update_ms": 41.22,
+      "mean_views_render_ms": 156.63
+    },
+    "baseline_3x_separate_single_view_wall_s": 7.9551,
+    "speedup_vs_3x_separate_passes": 1.449,
+    "bvh_refits_saved": 96,
+    "inter_view_mean_l1_0_vs_1": 45.495,
+    "inter_view_mean_l1_0_vs_2": 36.539
+  },
+  "native_3dgs_composite": {
+    "num_gaussians": 10863,
+    "num_foreground_occluder_gaussians": 1840,
+    "oidn_16spp_frame_ms": 562.11,
+    "oidn_16spp_vram_delta_mib": 3536,
+    "relax_taa_4spp_2gpu_steady_fps": 8.49,
+    "robot_base_px": 13442,
+    "robot_unoccluded_px": 12461,
+    "robot_unoccluded_pct": 92.7,
+    "robot_unoccluded_depth_mae_m": 0.0,
+    "fg_3dgs_occluding_robot_px": 981,
+    "fg_3dgs_strictly_closer_pct": 100.0,
+    "bg_3dgs_visible_px": 142263,
+    "bg_3dgs_behind_robot_px": 132623
+  },
+  "comparison_vs_cycles_musa": {
+    "cycles_musa_1gpu_n1_steady_fps": 2.3865,
+    "cycles_musa_1gpu_n4_steady_fps": 2.645,
+    "lambdarender_1gpu_oidn_vs_cycles_n1_speedup": 2.5,
+    "lambdarender_2gpu_oidn_vs_cycles_n1_speedup": 4.71,
+    "lambdarender_2gpu_oidn_vs_cycles_n4_speedup": 4.25
+  },
+  "pixel_alignment_vs_musa_batch_camera": [
+    {
+      "frame": 0,
+      "total_px": 230400,
+      "exact_geom_id_match_px": 230399,
+      "exact_geom_id_match_pct": 99.99957,
+      "foreground_robot_px": 14039,
+      "foreground_robot_exact_match_pct": 99.99288,
+      "unique_geom_ids_lambdarender": 36,
+      "unique_geom_ids_fast_camera": 36,
+      "ref_hit_px": 185714,
+      "valid_depth_px": 185713,
+      "valid_depth_coverage_pct": 99.99946,
+      "foreground_valid_depth_px": 14038,
+      "foreground_depth_coverage_pct": 99.99288,
+      "depth_mae_m": 1e-06,
+      "depth_p99_err_m": 1e-05,
+      "foreground_depth_mae_m": 0.0
+    },
+    {
+      "frame": 24,
+      "total_px": 230400,
+      "exact_geom_id_match_px": 230400,
+      "exact_geom_id_match_pct": 100.0,
+      "foreground_robot_px": 8609,
+      "foreground_robot_exact_match_pct": 100.0,
+      "unique_geom_ids_lambdarender": 29,
+      "unique_geom_ids_fast_camera": 29,
+      "ref_hit_px": 185888,
+      "valid_depth_px": 185888,
+      "valid_depth_coverage_pct": 100.0,
+      "foreground_valid_depth_px": 8609,
+      "foreground_depth_coverage_pct": 100.0,
+      "depth_mae_m": 1e-06,
+      "depth_p99_err_m": 1e-05,
+      "foreground_depth_mae_m": 0.0
+    }
+  ],
+  "r2s2r_domain_randomization": {
+    "variants": [
+      {
+        "variant": "rand_seed_101",
+        "reconfigure_ms": 238.76,
+        "pixel_std": 44.94,
+        "mean_l1_vs_baseline": 54.746,
+        "seg_invariance_pct": 100.0,
+        "depth_max_diff_m": 0.0
+      },
+      {
+        "variant": "rand_seed_202",
+        "reconfigure_ms": 249.75,
+        "pixel_std": 38.97,
+        "mean_l1_vs_baseline": 42.784,
+        "seg_invariance_pct": 100.0,
+        "depth_max_diff_m": 0.0
+      },
+      {
+        "variant": "azimuth_135_ev04",
+        "reconfigure_ms": 236.08,
+        "pixel_std": 46.08,
+        "mean_l1_vs_baseline": 66.882,
+        "seg_invariance_pct": 100.0,
+        "depth_max_diff_m": 0.0
+      }
+    ],
+    "inter_variant_mean_l1": 49.67
+  },
+  "showcase_mp4_validation": {
+    "file": "g1_lambdarender_showcase.mp4",
+    "codec": "h264",
+    "pix_fmt": "yuv420p",
+    "width": 640,
+    "height": 360,
+    "frames": 48,
+    "size_bytes": 359146,
+    "size_mb": 0.343,
+    "min_pixel_std": 25.45,
+    "mean_pixel_luma": 68.64,
+    "mean_interframe_l1": 5.149,
+    "max_interframe_l1": 8.463
+  },
+  "relax_taa_mp4_validation": {
+    "file": "g1_relax_taa_showcase.mp4",
+    "codec": "h264",
+    "pix_fmt": "yuv420p",
+    "width": 640,
+    "height": 360,
+    "frames": 48,
+    "size_bytes": 297577,
+    "size_mb": 0.284,
+    "min_pixel_std": 26.85,
+    "mean_pixel_luma": 70.68,
+    "mean_interframe_l1": 4.339,
+    "max_interframe_l1": 7.704
+  },
+  "p1_regression_checks": {
+    "out_of_range_rejected": true,
+    "duplicate_slot_ordering_ok": true,
+    "ektro_end_to_end": {
+      "export_wall_s": 30.387,
+      "render_steady_fps": 15.035,
+      "frame0_robot_seg_match_pct": 99.99288,
+      "frame0_depth_mae_m": 1e-06
+    }
+  },
+  "samples": {
+    "beauty_png": "g1_lambdarender_beauty.png",
+    "passes_png": "g1_lambdarender_passes.png",
+    "vs_fast_png": "g1_lambdarender_vs_fast.png",
+    "showcase_mp4": "g1_lambdarender_showcase.mp4",
+    "relax_taa_vs_oidn_png": "g1_relax_taa_vs_oidn.png",
+    "relax_taa_showcase_mp4": "g1_relax_taa_showcase.mp4",
+    "multiview_3cam_png": "g1_multiview_3cam.png",
+    "3dgs_composite_png": "g1_3dgs_composite.png"
+  }
+}

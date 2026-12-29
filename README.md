@@ -23,7 +23,8 @@ Full-featured open-source GPU robotics simulation, batched zero-EGL vision rende
 | **Track 1: Pure-GPU Batch Vision** | `sim_integration/vision/{musa_bvh_raycast.mu,musa_batch_camera.py,build_vision_kernel.sh,verify_vision_s5000.py}` | Native `mp_31` zero-spill SMEM-BVH2 (`priv=0 B`) `MusaBatchCamera` + `MusaLidarSensor` + `MjlabVisionWrapper` (**118,896 FPS** G1 `64×64`, automatic Warp fallback) |
 | **Track 2: Multi-GPU MCCL RL** | `sim_integration/distributed/launch_s5000_dist.sh`, `verify_dist_rl_s5000.py` | 1/2/4/8-GPU fail-fast MCCL launcher + sync/convergence/scaling verification suite |
 | **Track 3: Packaging & Viser 3D** | `sim_integration/packaging/build_warp_musa_wheel.sh`, `run_viser_s5000.py`, `verify_viser_s5000.py` | Reproducible wheel builder + headless remote Viser (`mjviser`) 3D browser viewer |
-| **Track 4: PBR Replicator Bridge** | `sim_integration/replicator/{export_trajectory.py,render_cycles_musa.py,verify_replicator_s5000.py,samples/}` | Optional `s5000-sim-lab → Hsch22/cycles_musa` photorealistic PBR path-tracing bridge (OIDN RGB `77.78 dB`, 32-bit `IndexOB` `99.9996%`, `1.0 μm` depth) |
+| **Track 4: PBR Replicator Bridge** | `sim_integration/replicator/{export_trajectory.py,render_lambdarender.py,verify_lambdarender_s5000.py,render_cycles_musa.py,verify_replicator_s5000.py,samples/}` | Native `LambdaRender-Ektro` multi-GPU persistent R2S2R PBR renderer (**`18.1–18.9 fps`** 2× S5000 GPU ReLAX/ReLAX+TAA, **`26.2 views/s`** 3-cam BVH reuse, native **3DGS** ray-order occlusion, zero Blender/Docker, zero-disk MP4, **`1.0 μm`** depth match vs `MusaBatchCamera`) + Blender `cycles_musa` fallback |
+| **Track 5: `MuJoCo-Ektro` RL Backend** | `sim_integration/ektro/{mjlab_ektro_bridge.py,train_mjlab_ektro.py,setup_s5000_ektro.sh,verify_ektro_rl_s5000.py}` | Optional Moore Threads `MuJoCo-Ektro` (`ektro-lang 1.0.0`) physics backend for `mjlab 1.5.3` + multi-GPU MCCL PPO + `MusaBatchCamera` zero-copy vision (**`26.7K`** 4-GPU / **`49.2K` (`53.1K` steady) env FPS** 8-GPU G1 PPO, **`7.0×–10.4×`** faster active-contact Shadow Hand sim / **`4.72×`** block PPO) |
 | **Multi-Task RL Media Pack** | `sim_integration/media/{go1,g1,cartpole_yam}/` | End-to-end trained policy rollouts (H.264 MP4s, GIFs, hero PNGs, 4-panel RGB/Depth/Normal/Seg videos, curves & JSON metrics) across 4 robot morphologies |
 | **Setup, Smoke & Bench** | `sim_integration/setup_s5000_sim.sh`, `run_mjlab_s5000_smoke.py`, `bench_mjlab_s5000.py`, `SIM_COMPAT_AUDIT.md` | Turnkey isolated overlay venv installer (auto-installs prebuilt `.whl`), parity/PPO smoke & benchmarks |
 
@@ -61,11 +62,18 @@ LD_LIBRARY_PATH="/usr/local/musa/lib:${LD_LIBRARY_PATH:-}" \
 ### 2.3 Multi-GPU (2 / 4 / 8 GPU) MCCL Distributed RL Training
 
 ```bash
-# Option A: Turnkey fail-fast launcher (1, 2, 4, or 8 GPUs)
+# Option A: Turnkey fail-fast launcher (1, 2, 4, or 8 GPUs; default warp backend)
 ./sim_integration/distributed/launch_s5000_dist.sh \
   --gpus 0,1,2,3,4,5,6,7 \
   --python .venv-s5000-sim/bin/python \
   --warp-cache /tmp/s5000-warp-cache \
+  -- Mjlab-Velocity-Flat-Unitree-G1 \
+     --env.scene.num-envs 512 --agent.max-iterations 100 --agent.logger tensorboard
+
+# Option A2: High-speed optional MuJoCo-Ektro physics backend (3.95×–4.65× faster G1 PPO)
+./sim_integration/distributed/launch_s5000_dist.sh \
+  --backend ektro --gpus 0,1,2,3 \
+  --python .venv-s5000-ektro/bin/python \
   -- Mjlab-Velocity-Flat-Unitree-G1 \
      --env.scene.num-envs 512 --agent.max-iterations 100 --agent.logger tensorboard
 
@@ -144,14 +152,35 @@ ssh -L 8085:127.0.0.1:8085 <user>@<s5000-host>
   - **Cartpole (primitives) `64×64 @ B=256`**: **`786,502 FPS`** (`0.33 ms`, `3.22 GPix/s`, **`16.1×`** vs v1 Warp).
   - **LiDAR `spherical_16x16` (`B=512 × 256 rays`)**: **`1,055,670 scans/s`** (`270.3 MRays/s`, **`12.8×`**).
 
-### 3.4 Photorealistic PBR Replicator Bridge (`s5000-sim-lab → Hsch22/cycles_musa`)
+### 3.4 Photorealistic PBR Replicator Bridge (`sim_integration/replicator/`)
 
-Optional headless Blender 4.5.3 LTS Cycles GPU path-tracing bridge ([sim_integration/replicator/](sim_integration/replicator/README.md)) turning `mjlab` GPU rollouts into photorealistic synthetic data (OIDN RGB + 32-bit `IndexOB` + 32-bit Depth) with zero Omniverse/OptiX:
-- **Unitree G1 (35 meshes) GPU vs CPU Cycles Parity (`640×360, 16 spp`)**: Raw RGB PSNR **`77.78 dB`**, OIDN RGB **`76.40 dB`**, 32-bit `IndexOB` exact match **`99.9996%`** (`230,399 / 230,400 px`), 32-bit Depth MAE **`1.0 μm`**.
-- **1× S5000 Multi-Process Scaling (`N=4`)**: **`2.645 steady FPS`** (`1.53×` vs 16T CPU) using only **`5.83%` VRAM (`+4,778 MiB`)**; `960×540 @ 64 spp` hero PBR frame in **`2.03 s`**.
-- Verified samples saved under `sim_integration/replicator/samples/` (`g1_pbr_beauty.png`, `g1_pbr_vs_fast_compare.png`, `g1_pbr_passes.png`, `g1_pbr_showcase.mp4`).
+Two verified headless PBR backends consume the **exact same** `export_trajectory.py` bundle (supports `--backend warp|ektro`; RGB + metric Depth + exact MuJoCo `geom_id` Segmentation, zero Omniverse/OptiX/EGL):
+- **Native `LambdaRender-Ektro 1.0.0` Multi-GPU Persistent Pool *(Recommended Fast Path, zero Blender / zero Docker)*** ([render_lambdarender.py](sim_integration/replicator/render_lambdarender.py), [benchmark_lambdarender_s5000.json](sim_integration/replicator/benchmark_lambdarender_s5000.json)):
+  - **GPU ReLAX & ReLAX+TAA (`640×360 @ 2–4 spp`, contiguous per-GPU temporal chunks + 3 warmup frames, zero-disk `ffmpeg` H.264 MP4)**: **`18.102 fps`** (`4 spp` ReLAX, zero sky ghosting) / **`18.727 fps`** (`4 spp` ReLAX+TAA, `0.284 MiB` MP4) / **`18.904 fps`** (`2 spp` ReLAX+TAA) warm on 2× S5000 — **`1.61×–1.68×`** faster than `16 spp` OIDN and **`7.58×–7.92×`** faster than `cycles_musa` `N=1`.
+  - **CPU OIDN (`640×360 @ 16 spp`)**: **`5.959 fps`** (1 GPU) → **`11.241 fps`** (2 GPUs warm, `94.3%` eff, **`0.00 s`** re-init, **`4.71×`** faster than `cycles_musa` `N=1`); `960×540 @ 64 spp + OIDN` hero frame in **`1.130 s`** (vs `2.03 s` for `cycles_musa`).
+  - **Multi-View Per-Step BVH Reuse (`K=3` cameras: `main`, `elevated`, `front_close`)**: **`26.228 views/s`** on 2× S5000 (**`1.45×` / `+44.9%`** vs 3× separate passes, saving 96 redundant BVH refits across 48 steps).
+  - **Native 3DGS Composition (`--bg-3dgs <scene.ply>`)**: True bidirectional ray-order depth occlusion between Unitree G1 and a 10,863-splat 3DGS scene (`981 px` foreground 3DGS bollard occluding robot leg with `100.00%` closer Z-Depth and `SEG_ID_3DGS = -2`, `0.000 mm` depth error on unoccluded robot pixels; **`8.49 fps`** at `4 spp` ReLAX+TAA on 2× S5000).
+  - **Pixel Alignment & Ektro E2E**: **`99.9996%–100.0000%`** exact `geom_id` match on sampled frames 0 & 24 (`99.993%–100.0%` robot foreground; `1.0 μm` metric Z-Depth MAE); live R2S2R lighting/material randomization reconfigures in **`~241 ms`** with `100.0%` seg & `0.0 m` depth invariance; `export_trajectory.py --backend ektro` → `LambdaRender-Ektro` verified end-to-end (`15.04 fps`).
+  - Verified samples: `g1_relax_taa_vs_oidn.png`, `g1_relax_taa_showcase.mp4`, `g1_multiview_3cam.png`, `g1_3dgs_composite.png`, `g1_lambdarender_beauty.png`, `g1_lambdarender_passes.png`, `g1_lambdarender_vs_fast.png`, `g1_lambdarender_showcase.mp4`.
+- **Blender `cycles_musa` Fallback** ([render_cycles_musa.py](sim_integration/replicator/render_cycles_musa.py)):
+  - **Unitree G1 (35 meshes) GPU vs CPU Cycles Parity (`640×360, 16 spp`)**: Raw RGB PSNR **`77.78 dB`**, OIDN RGB **`76.40 dB`**, 32-bit `IndexOB` exact match **`99.9996%`** (`230,399 / 230,400 px`), 32-bit Depth MAE **`1.0 μm`**.
+  - **1× S5000 Multi-Process Scaling (`N=4`)**: **`2.645 steady FPS`** (`1.53×` vs 16T CPU) using **`5.83%` VRAM (`+4,778 MiB`)**; `960×540 @ 64 spp` hero frame in **`2.03 s`**.
 
-### 3.5 Multi-Morphology End-to-End RL Showcase (`sim_integration/media/`)
+### 3.5 Optional `MuJoCo-Ektro` High-Speed RL & Dexterous Hand Backend (`sim_integration/ektro/`)
+
+Bridges Moore Threads `mujoco-ektro 3.10.0` / `ektro-lang 1.0.0` (bare-metal `uv pip` install via `dl.mthreads.com`, zero Docker) into `mjlab 1.5.3` + `rsl_rl` + multi-GPU MCCL + `MusaBatchCamera` with fixed-budget sparse Newton graph capture and parallel masked contact-list compaction (`912.9 ms → 44.5 ms` reset), while keeping `warp-musa` as the untouched default ([sim_integration/ektro/README.md](sim_integration/ektro/README.md), [benchmark_ektro_rl_s5000.json](sim_integration/ektro/benchmark_ektro_rl_s5000.json)):
+
+| Benchmark (S5000 `mp_31`, same hyperparams & XML) | Baseline | **Optimized `MuJoCo-Ektro`** | Speedup | Verification |
+|---|---:|---:|---:|---|
+| **Unitree G1 PPO (1 GPU, 512 envs, 12 updates)** | `1,730.9` Warp / `4,857.0` Ektro v1 | **`6,833.4 env FPS`** (`27,334 phys`, `7,275` steady) | **`3.95×` vs Warp** (`+40.7%` vs v1) | Finite losses/weights, matching reward trajectory |
+| **Unitree G1 PPO (4× S5000 MCCL, 2,048 envs, 12 updates)** | `5,734.1` Warp / `19,021.8` Ektro v1 | **`26,661.3 env FPS`** (`106,645 phys`, `28,830` steady) | **`4.65×` vs Warp** (`+40.2%` vs v1) | `actor/critic max_param_diff = 0.0`, `3.90×` 4-GPU scaling |
+| **Unitree G1 PPO (8× S5000 MCCL, 4,096 envs, 12 updates)** | `8,377.5` Warp steady *(5-iter scaling ref, §3.2)* | **`49,170.8 env FPS`** (**`53,139.0` steady / `212,556` steady phys**) | **`6.34×` steady vs §3.2 Warp** | `actor/critic max_param_diff = 0.0`, `91.3%` 8-GPU steady eff |
+| **24-DOF Shadow Hand Active-Contact Block Sim (`n=512 / 4,096`)** | `13,854 / 64,928 phys FPS` (Warp) | **`144,076 / 457,125 phys FPS`** | **`10.40× / 7.04×`** | Exact step-by-step CPU contact-pair parity (`8.92` active digit contacts/world, `4.80e-6` qpos err) |
+| **24-DOF Shadow Hand Active-Contact Block PPO (1 GPU, 512 envs)** | `3,035.7 env FPS` (Warp) | **`14,326.9 env FPS`** (`57,308 phys`) | **`4.72×`** | Deterministic eval reward `0.439 → 0.563`, ≥2 contacting digits on all `589,824` world steps |
+| **24-DOF Shadow Hand Free-Motion Sim (`n=512 / 4,096`)** | `14,170 / 63,244 phys FPS` (Warp) | **`222,823 / 802,548 phys FPS`** | **`15.72× / 12.69×`** | `1.69e-8` max `qpos` diff vs CPU MuJoCo (`0` contacts) |
+| **G1 `MusaBatchCamera` Zero-Copy Visual Interop (`64×64 × 4`)** | — | **`16,384 / 16,384 px` (`100%`)** | — | **`0.80 μm`** mean depth error vs CPU `mj_ray`, matching Ektro/Torch/Warp pointers |
+
+### 3.6 Multi-Morphology End-to-End RL Showcase (`sim_integration/media/`)
 
 All rollouts below were trained natively on MTT S5000 and rendered 100% headlessly via `MusaBatchCamera` (zero EGL/Vulkan):
 
@@ -162,7 +191,7 @@ All rollouts below were trained natively on MTT S5000 and rendered 100% headless
 | **Cartpole Balance & Swingup** (`Mjlab-Cartpole-{Balance,Swingup}`) | 1× S5000 · `1,024 envs × 100/180 iters` | **11,626 / 11,402 env FPS** | Balance: `0.0171 → 0.0500` (**99.98%** of max); Swingup: `0.00034 → 0.04304` (**127.5×**, full swing-up & balance) | `sim_integration/media/cartpole_yam/` |
 | **YAM 6-DOF Manipulator** (`Mjlab-Lift-Cube-Yam`) | 1× S5000 · `512 envs × 220 iters` (`2.70M steps`) | **3,471.5 env FPS** | Eval reward `0.0102 → 0.0205` (**2.01×**; train `-0.0049 → +0.0204`), reaches & tracks cube smoothly (reaching phase; analytic `SPHERE-BOX` fingertip contact config) | `sim_integration/media/cartpole_yam/yam_lift_cube_*` |
 
-### 3.6 Prebuilt Wheel & Headless Viser 3D Viewer
+### 3.7 Prebuilt Wheel & Headless Viser 3D Viewer
 
 - **Wheel (`8.96 MiB`, `SHA-256: dbf53500071f0c9b77415732af9814d759fae22cea43d4b1ce2825f495157839`)**: Fresh-venv `env -u PYTHONPATH -u LD_LIBRARY_PATH` `pip check` zero missing `warp-lang`, 701 `RECORD` entries verified, `0` stray `.o`/`.a`/`.pyc`, cold JIT `saxpy` + `cuBQL` `wp.Mesh` + unmodified YAM + `collision_flex` + 3-model rigid parity PASS. *(When upgrading from an older wheel, clear `WARP_CACHE_PATH` so the new `0006` compiler flags take effect.)*
 - **Headless Viser (`mjviser`)**: Verified on `Mjlab-Velocity-Flat-Unitree-G1` (`35 meshes`, `42` mesh groups / `768` instances @ 16 envs) and `Cartpole` — binds `127.0.0.1` by default, serves HTTP 200 Viser frontend, streams live GPU poses cleanly with zero EGL/X11.

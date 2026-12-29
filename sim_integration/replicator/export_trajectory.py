@@ -292,6 +292,10 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
         pass
     import warp as wp
     import mjlab.tasks  # noqa: F401
+    if args.backend == "ektro":
+        from sim_integration.ektro import install_mjlab_ektro_backend
+
+        install_mjlab_ektro_backend()
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.tasks.registry import load_env_cfg
 
@@ -402,8 +406,11 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
 
     # Anchor camera azimuth relative to robot's actual initial forward (+X) heading
     # so the hero camera always frames the front 3/4 view regardless of reset yaw.
-    wp.synchronize()
-    init_xmat = env.sim.wp_data.xmat.numpy()[0, track_body_id].reshape(3, 3)
+    if args.backend == "ektro":
+        init_xmat = env.sim.data.xmat[0, track_body_id].detach().cpu().numpy().reshape(3, 3)
+    else:
+        wp.synchronize()
+        init_xmat = env.sim.wp_data.xmat.numpy()[0, track_body_id].reshape(3, 3)
     robot_heading_deg = math.degrees(math.atan2(float(init_xmat[1, 0]), float(init_xmat[0, 0])))
     cam_az_start = robot_heading_deg + float(args.cam_azimuth_deg)
 
@@ -432,11 +439,16 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 obs, _, _, _, _ = env.step(act)
 
-        wp.synchronize()
-        wp_data = env.sim.wp_data
-        g_xpos = wp_data.geom_xpos.numpy()[0]  # [ngeom, 3]
-        g_xmat = wp_data.geom_xmat.numpy()[0].reshape(-1, 9)  # [ngeom, 9]
-        b_xpos = wp_data.xpos.numpy()[0]  # [nbody, 3]
+        if args.backend == "ektro":
+            g_xpos = env.sim.data.geom_xpos[0].detach().cpu().numpy()  # [ngeom, 3]
+            g_xmat = env.sim.data.geom_xmat[0].detach().cpu().numpy().reshape(-1, 9)  # [ngeom, 9]
+            b_xpos = env.sim.data.xpos[0].detach().cpu().numpy()  # [nbody, 3]
+        else:
+            wp.synchronize()
+            wp_data = env.sim.wp_data
+            g_xpos = wp_data.geom_xpos.numpy()[0]  # [ngeom, 3]
+            g_xmat = wp_data.geom_xmat.numpy()[0].reshape(-1, 9)  # [ngeom, 9]
+            b_xpos = wp_data.xpos.numpy()[0]  # [nbody, 3]
 
         geom_xpos_all[f_idx] = g_xpos[export_geom_ids]
         geom_xmat_all[f_idx] = g_xmat[export_geom_ids]
@@ -463,7 +475,11 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
 
         if fast_cam is not None and fast_cam_dir is not None:
             fast_cam.set_pose(pos=c_pos, lookat=c_look)
-            frame = fast_cam.render(env.sim.wp_model, wp_data, refit_bvh=True)
+            if hasattr(env.sim, "camera_inputs"):
+                cam_model, cam_data = env.sim.camera_inputs()
+                frame = fast_cam.render(cam_model, cam_data, refit_bvh=True)
+            else:
+                frame = fast_cam.render(env.sim.wp_model, env.sim.wp_data, refit_bvh=True)
             wp.synchronize()
             rgb_u8 = np.clip(frame.rgb[0].cpu().numpy() * 255.0, 0.0, 255.0).astype(np.uint8)
             if Image is not None:
@@ -535,6 +551,7 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "task": args.task,
+        "physics_backend": args.backend,
         "policy_mode": args.policy,
         "num_frames": num_frames,
         "fps": fps,
@@ -571,7 +588,7 @@ def export_rollout(args: argparse.Namespace) -> dict[str, Any]:
     env.close()
 
     print(
-        f"[export_trajectory] Exported {args.task}: {num_frames} frames, "
+        f"[export_trajectory] Exported {args.task} (backend={args.backend}): {num_frames} frames, "
         f"{num_geoms} geoms ({len(mesh_files)} meshes), "
         f"track_z={manifest['rollout_stats']['mean_track_body_z_m']:.3f}m, "
         f"mean_step_disp={mean_geom_step_disp_m:.4f}m in {elapsed_s:.2f}s -> {manifest_path}",
@@ -606,6 +623,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--cam-orbit-deg", type=float, default=-56.0, help="Total smooth camera orbit sweep in degrees")
     ap.add_argument("--cam-target-z-offset", type=float, default=None, help="Vertical lookat offset from tracked body")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument(
+        "--backend",
+        choices=["warp", "ektro"],
+        default="warp",
+        help="Physics backend for mjlab rollout: default 'warp' (mujoco_warp) or 'ektro' (MuJoCo-Ektro)",
+    )
     ap.add_argument("--device", default="auto", help="Warp device (default: auto-detect MUSA GPU)")
     ap.add_argument(
         "--render-fast-camera",
