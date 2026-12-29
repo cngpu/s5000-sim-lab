@@ -28,6 +28,10 @@ PYTHON_BIN="${PYTHON:-python3}"
 WARP_CACHE_DIR="${WARP_CACHE_PATH:-/tmp/s5000-warp-cache}"
 MUSA_HOME_DIR="${MUSA_HOME:-/usr/local/musa}"
 MODE="isolated"
+BACKEND="warp"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 usage() {
   cat <<'EOF'
@@ -35,6 +39,7 @@ Usage: launch_s5000_dist.sh [options] -- <mjlab-train-args | -m module ... | scr
 
 Options:
   --gpus LIST          Comma-separated physical S5000 GPU IDs (e.g. 2,3,4,5 or 0,1,2,3,4,5,6,7)
+  --backend NAME       Physics backend for default mjlab train args: warp (default) or ektro
   --master-addr ADDR   Rendezvous host (default: 127.0.0.1)
   --master-port PORT   Rendezvous port (default: auto-selected free local TCP port)
   --python PATH        Python executable (default: $PYTHON or python3)
@@ -56,6 +61,11 @@ while [[ $# -gt 0 ]]; do
     --gpus)
       require_arg "$1" "$#"
       GPUS="$2"
+      shift 2
+      ;;
+    --backend)
+      require_arg "$1" "$#"
+      BACKEND="$2"
       shift 2
       ;;
     --master-addr)
@@ -108,6 +118,11 @@ if [[ "${MODE}" != "isolated" && "${MODE}" != "shared" ]]; then
   exit 2
 fi
 
+if [[ "${BACKEND}" != "warp" && "${BACKEND}" != "ektro" ]]; then
+  echo "ERROR: --backend must be 'warp' or 'ektro', got '${BACKEND}'." >&2
+  exit 2
+fi
+
 IFS=',' read -r -a GPU_ARR <<< "${GPUS}"
 WORLD_SIZE="${#GPU_ARR[@]}"
 if [[ "${WORLD_SIZE}" -lt 1 ]]; then
@@ -128,10 +143,12 @@ fi
 # Determine Python invocation:
 #   - "-m <module> ..." -> run module directly
 #   - "*.py ..."        -> run script directly
-#   - otherwise         -> default to "-m mjlab.scripts.train <args...>"
+#   - otherwise         -> default to mjlab train (warp or ektro backend)
 CMD_ARGS=()
 if [[ "$1" == "-m" || "$1" == *.py ]]; then
   CMD_ARGS=("$@")
+elif [[ "${BACKEND}" == "ektro" ]]; then
+  CMD_ARGS=("-m" "sim_integration.ektro.train_mjlab_ektro" "$@")
 else
   CMD_ARGS=("-m" "mjlab.scripts.train" "$@")
 fi
@@ -143,6 +160,10 @@ export MUJOCO_GL=disable
 export WARP_CACHE_PATH="${WARP_CACHE_DIR}"
 export MUSA_HOME="${MUSA_HOME_DIR}"
 export LD_LIBRARY_PATH="${MUSA_HOME_DIR}/lib:${LD_LIBRARY_PATH:-}"
+if [[ "${BACKEND}" == "ektro" ]]; then
+  export TVM_FFI_DISABLE_TORCH_C_DLPACK="${TVM_FFI_DISABLE_TORCH_C_DLPACK:-1}"
+  export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+fi
 
 if [[ "${WORLD_SIZE}" -eq 1 ]]; then
   echo "[launch_s5000_dist] Single-GPU launch: gpu=${GPU_ARR[0]} cmd=${PYTHON_BIN} ${CMD_ARGS[*]}"
